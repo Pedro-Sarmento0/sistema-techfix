@@ -1332,3 +1332,31 @@ td small,
     flex-basis: auto;
   }
 }
+
+.error-boundary {
+  min-height: 60vh;
+  display: grid;
+  place-items: center;
+  gap: 16px;
+  text-align: center;
+  padding: 24px;
+  color: var(--navy);
+}
+
+.error-boundary .text-orange {
+  color: var(--orange);
+}
+
+.error-boundary h2 {
+  margin: 0;
+  font: 700 24px 'Space Grotesk', sans-serif;
+}
+
+.error-boundary .error-message {
+  color: var(--muted);
+  max-width: 400px;
+}
+
+.error-boundary .primary {
+  margin-top: 8px;
+}

@@ -4,6 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import pg from 'pg';
+import {
+  registerSchema,
+  loginSchema,
+  userSchema,
+  clientSchema,
+  ticketSchema,
+  validateSchema
+} from './validation.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dataDir = path.join(root, 'data');
@@ -33,9 +41,9 @@ const pool = postgresConnectionString
   ? new pg.Pool({
       connectionString: postgresConnectionString,
       ssl: { rejectUnauthorized: true },
-      max: 5,
-      idleTimeoutMillis: 10000,
-      connectionTimeoutMillis: 10000,
+      max: 20,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 5000,
     })
   : null;
 let data;
@@ -69,21 +77,60 @@ async function loadData() {
         admin_id TEXT NOT NULL,
         expires_at TIMESTAMPTZ NOT NULL
       );
-      ALTER TABLE techfix_users ADD COLUMN IF NOT EXISTS account_id TEXT;
-      ALTER TABLE techfix_clients ADD COLUMN IF NOT EXISTS account_id TEXT;
-      ALTER TABLE techfix_tickets ADD COLUMN IF NOT EXISTS account_id TEXT;
-      UPDATE techfix_users
-        SET account_id = (SELECT id FROM techfix_users ORDER BY created_at LIMIT 1)
-        WHERE account_id IS NULL;
-      UPDATE techfix_clients
-        SET account_id = (SELECT account_id FROM techfix_users ORDER BY created_at LIMIT 1)
-        WHERE account_id IS NULL;
-      UPDATE techfix_tickets
-        SET account_id = (SELECT account_id FROM techfix_users ORDER BY created_at LIMIT 1)
-        WHERE account_id IS NULL;
+      CREATE TABLE IF NOT EXISTS techfix_users (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'operator')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (account_id, email)
+      );
+      CREATE TABLE IF NOT EXISTS techfix_clients (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        phone TEXT,
+        address TEXT,
+        plan TEXT NOT NULL CHECK (plan IN ('Básico', 'Premium')),
+        status TEXT NOT NULL CHECK (status IN ('Ativo', 'Atrasado', 'Suspenso')),
+        next_payment DATE NOT NULL,
+        contract_start DATE NOT NULL,
+        devices INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS techfix_equipment (
+        client_id TEXT NOT NULL REFERENCES techfix_clients(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('Notebook', 'Desktop')),
+        brand TEXT,
+        model TEXT,
+        PRIMARY KEY (client_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS techfix_tickets (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        client_id TEXT NOT NULL REFERENCES techfix_clients(id) ON DELETE RESTRICT,
+        device TEXT,
+        type TEXT NOT NULL CHECK (type IN ('Presencial', 'Remoto')),
+        issue TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('Agendado', 'Em atendimento', 'Aguardando peça', 'Concluído', 'Cancelado')),
+        date TIMESTAMPTZ,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
       CREATE INDEX IF NOT EXISTS techfix_users_account_idx ON techfix_users (account_id);
       CREATE INDEX IF NOT EXISTS techfix_clients_account_idx ON techfix_clients (account_id);
       CREATE INDEX IF NOT EXISTS techfix_tickets_account_idx ON techfix_tickets (account_id);
+      CREATE INDEX IF NOT EXISTS techfix_tickets_client_idx ON techfix_tickets (client_id);
+      CREATE INDEX IF NOT EXISTS techfix_tickets_status_idx ON techfix_tickets (status);
+      CREATE INDEX IF NOT EXISTS techfix_tickets_date_idx ON techfix_tickets (date);
+      CREATE INDEX IF NOT EXISTS techfix_sessions_expires_idx ON techfix_sessions (expires_at);
     `);
 
     const [usersResult, clientsResult, equipmentResult, ticketsResult, stateResult] = await Promise.all([
@@ -170,44 +217,95 @@ async function persist(accountId) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('DELETE FROM techfix_tickets WHERE account_id = $1', [accountId]);
-      await client.query('DELETE FROM techfix_equipment WHERE client_id IN (SELECT id FROM techfix_clients WHERE account_id = $1)', [accountId]);
-      await client.query('DELETE FROM techfix_clients WHERE account_id = $1', [accountId]);
-      await client.query('DELETE FROM techfix_users WHERE account_id = $1', [accountId]);
 
+      // Upsert users
       for (const user of data.users.filter(item => item.accountId === accountId)) {
         await client.query(
           `INSERT INTO techfix_users (id, account_id, name, email, password_hash, role, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             email = EXCLUDED.email,
+             password_hash = EXCLUDED.password_hash,
+             role = EXCLUDED.role`,
           [user.id, accountId, user.name, user.email, user.passwordHash, user.role, user.createdAt],
         );
       }
 
+      // Upsert clients
       for (const saved of data.clients.filter(item => item.accountId === accountId)) {
         await client.query(
           `INSERT INTO techfix_clients
              (id, account_id, name, email, phone, address, plan, status, next_payment, contract_start, devices, notes, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             address = EXCLUDED.address,
+             plan = EXCLUDED.plan,
+             status = EXCLUDED.status,
+             next_payment = EXCLUDED.next_payment,
+             contract_start = EXCLUDED.contract_start,
+             devices = EXCLUDED.devices,
+             notes = EXCLUDED.notes,
+             updated_at = EXCLUDED.updated_at`,
           [
             saved.id, accountId, saved.name, saved.email, saved.phone, saved.address, saved.plan, saved.status,
             saved.nextPayment, saved.contractStart, saved.equipment.length, saved.notes, saved.createdAt, saved.updatedAt,
           ],
         );
 
+        // Upsert equipment
         for (const equipment of saved.equipment) {
           await client.query(
             `INSERT INTO techfix_equipment (client_id, name, type, brand, model)
-             VALUES ($1, $2, $3, $4, $5)`,
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (client_id, name) DO UPDATE SET
+               type = EXCLUDED.type,
+               brand = EXCLUDED.brand,
+               model = EXCLUDED.model`,
             [saved.id, equipment.name, equipment.type, equipment.brand, equipment.model],
           );
         }
+        // Remove equipment not in current list
+        const equipmentNames = saved.equipment.map(e => e.name);
+        if (equipmentNames.length > 0) {
+          await client.query(
+            `DELETE FROM techfix_equipment WHERE client_id = $1 AND name NOT IN (${equipmentNames.map((_, i) => `$${i + 2}`).join(', ')})`,
+            [saved.id, ...equipmentNames],
+          );
+        } else {
+          await client.query('DELETE FROM techfix_equipment WHERE client_id = $1', [saved.id]);
+        }
       }
 
+      // Remove clients not in current list
+      const clientIds = data.clients.filter(item => item.accountId === accountId).map(c => c.id);
+      if (clientIds.length > 0) {
+        await client.query(
+          `DELETE FROM techfix_clients WHERE account_id = $1 AND id NOT IN (${clientIds.map((_, i) => `$${i + 2}`).join(', ')})`,
+          [accountId, ...clientIds],
+        );
+      } else {
+        await client.query('DELETE FROM techfix_clients WHERE account_id = $1', [accountId]);
+      }
+
+      // Upsert tickets
       for (const ticket of data.tickets.filter(item => item.accountId === accountId)) {
         await client.query(
           `INSERT INTO techfix_tickets
              (id, account_id, client_id, device, type, issue, status, date, notes, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT (id) DO UPDATE SET
+             client_id = EXCLUDED.client_id,
+             device = EXCLUDED.device,
+             type = EXCLUDED.type,
+             issue = EXCLUDED.issue,
+             status = EXCLUDED.status,
+             date = EXCLUDED.date,
+             notes = EXCLUDED.notes,
+             updated_at = EXCLUDED.updated_at`,
           [
             ticket.id, accountId, ticket.clientId, ticket.device, ticket.type, ticket.issue, ticket.status,
             ticket.date, ticket.notes, ticket.createdAt, ticket.updatedAt,
@@ -215,6 +313,18 @@ async function persist(accountId) {
         );
       }
 
+      // Remove tickets not in current list
+      const ticketIds = data.tickets.filter(item => item.accountId === accountId).map(t => t.id);
+      if (ticketIds.length > 0) {
+        await client.query(
+          `DELETE FROM techfix_tickets WHERE account_id = $1 AND id NOT IN (${ticketIds.map((_, i) => `$${i + 2}`).join(', ')})`,
+          [accountId, ...ticketIds],
+        );
+      } else {
+        await client.query('DELETE FROM techfix_tickets WHERE account_id = $1', [accountId]);
+      }
+
+      // Upsert audit state
       const currentState = await client.query('SELECT payload FROM techfix_state WHERE id = 1 FOR UPDATE');
       const existingAudit = currentState.rows[0]?.payload?.audit ?? [];
       const scopedAudit = data.audit.filter(entry => entry.accountId === accountId);
@@ -224,6 +334,15 @@ async function persist(accountId) {
          ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
         [JSON.stringify({ audit: [...scopedAudit, ...otherAudit] })],
       );
+
+      // Remove users not in current list (but keep at least the first admin)
+      const userIds = data.users.filter(item => item.accountId === accountId).map(u => u.id);
+      if (userIds.length > 0) {
+        await client.query(
+          `DELETE FROM techfix_users WHERE account_id = $1 AND id NOT IN (${userIds.map((_, i) => `$${i + 2}`).join(', ')})`,
+          [accountId, ...userIds],
+        );
+      }
 
       await client.query('COMMIT');
     } catch (error) {
@@ -243,7 +362,6 @@ async function persist(accountId) {
 
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
-const text = (value, max = 500) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 const publicUser = user => (user ? { id: user.id, name: user.name, email: user.email, role: user.role } : null);
 const sessionHash = token => crypto.createHash('sha256').update(token).digest('hex');
 
@@ -277,40 +395,37 @@ async function deleteSession(token) {
   else globalThis.__techfixSessions?.delete(token);
 }
 
+const csrfTokens = new Map();
+const csrfTtlMs = 60 * 60 * 1000; // 1 hour
+
+function generateCsrfToken(sessionId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  csrfTokens.set(token, { sessionId, expiresAt: Date.now() + csrfTtlMs });
+  return token;
+}
+
+function validateCsrfToken(token, sessionId) {
+  const stored = csrfTokens.get(token);
+  if (!stored) return false;
+  if (stored.expiresAt < Date.now()) {
+    csrfTokens.delete(token);
+    return false;
+  }
+  if (stored.sessionId !== sessionId) return false;
+  return true;
+}
+
+function cleanupCsrfTokens() {
+  const now = Date.now();
+  for (const [token, data] of csrfTokens.entries()) {
+    if (data.expiresAt < now) csrfTokens.delete(token);
+  }
+}
+
+setInterval(cleanupCsrfTokens, 5 * 60 * 1000);
+
 function fail(res, status, message) {
   return res.status(status).json({ error: message });
-}
-
-function clientPayload(value) {
-  if (!value || typeof value !== 'object') return null;
-  const equipment = Array.isArray(value.equipment) ? value.equipment.slice(0, 3).map(item => ({
-    name: text(item?.name, 120),
-    type: item?.type === 'Desktop' ? 'Desktop' : 'Notebook',
-    brand: text(item?.brand, 80),
-    model: text(item?.model, 120),
-  })) : [];
-  const plan = value.plan === 'Premium' ? 'Premium' : value.plan === 'Básico' ? 'Básico' : null;
-  const status = ['Ativo', 'Atrasado', 'Suspenso'].includes(value.status) ? value.status : null;
-  if (!text(value.name, 160) || !text(value.email, 240) || !plan || !status || !text(value.contractStart, 30) || !text(value.nextPayment, 30)) return null;
-  return {
-    id: text(value.id, 80) || id(), name: text(value.name, 160), email: text(value.email, 240), phone: text(value.phone, 40),
-    address: text(value.address, 240), plan, status, nextPayment: text(value.nextPayment, 30), contractStart: text(value.contractStart, 30),
-    devices: equipment.length, equipment, notes: text(value.notes, 2000), createdAt: text(value.createdAt, 40) || now(), updatedAt: now(),
-  };
-}
-
-function ticketPayload(value, accountId) {
-  if (!value || typeof value !== 'object') return null;
-  const type = value.type === 'Remoto' ? 'Remoto' : value.type === 'Presencial' ? 'Presencial' : null;
-  const statuses = ['Agendado', 'Em atendimento', 'Aguardando peça', 'Concluído', 'Cancelado'];
-  if (!type || !statuses.includes(value.status) || !text(value.clientId, 80) || !text(value.issue, 2000)) return null;
-  const client = data.clients.find(item => item.id === value.clientId && item.accountId === accountId);
-  if (!client) return null;
-  return {
-    id: text(value.id, 80) || `#${String(Date.now()).slice(-5)}`, clientId: client.id, client: client.name, device: text(value.device, 120), type,
-    issue: text(value.issue, 2000), status: value.status, date: text(value.date, 40), notes: text(value.notes, 2000),
-    createdAt: text(value.createdAt, 40) || now(), updatedAt: now(),
-  };
 }
 
 function hashPassword(password) {
@@ -358,7 +473,22 @@ function audit(req, action, entity, title, description, snapshot) {
   const entry = { id: id(), accountId: req.user.accountId, entity, action, title, description, actor: req.user.name, createdAt: now() };
   if (snapshot !== undefined) entry.snapshot = snapshot;
   data.audit.unshift(entry);
+  // Limit audit log to prevent memory leaks
+  if (data.audit.length > 10000) {
+    data.audit = data.audit.slice(0, 10000);
+  }
   return entry;
+}
+
+function requireCsrf(req, res, next) {
+  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  const sessionToken = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
+  const sessionId = sessionToken ? sessionHash(sessionToken) : null;
+
+  if (!token || !sessionId || !validateCsrfToken(token, sessionId)) {
+    return fail(res, 403, 'Token CSRF inválido ou expirado.');
+  }
+  next();
 }
 
 const app = express();
@@ -374,13 +504,124 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '100kb' }));
 
-app.get('/api/bootstrap', requireAuth, (req, res) => res.json({ admin: publicUser(req.user), users: data.users.map(publicUser), clients: data.clients, tickets: data.tickets, audit: data.audit }));
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    timestamp: now(),
+    database: pool ? 'connected' : 'file',
+    uptime: process.uptime()
+  });
+});
+
+app.get('/api/csrf-token', requireAuth, (req, res) => {
+  const sessionToken = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
+  const sessionId = sessionToken ? sessionHash(sessionToken) : null;
+  if (!sessionId) return fail(res, 401, 'Sessão inválida.');
+  const token = generateCsrfToken(sessionId);
+  res.json({ csrfToken: token });
+});
+
+app.get('/api/bootstrap', requireAuth, (req, res) => {
+  const accountId = req.user.accountId;
+  const clients = data.clients.filter(c => c.accountId === accountId);
+  const tickets = data.tickets.filter(t => t.accountId === accountId);
+  const audit = data.audit.filter(a => a.accountId === accountId).slice(0, 100);
+  res.json({ admin: publicUser(req.user), users: data.users.map(publicUser), clients, tickets, audit });
+});
+
+app.get('/api/clients', requireAuth, (req, res) => {
+  const accountId = req.user.accountId;
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+  const status = req.query.status;
+  const search = req.query.search?.toLowerCase();
+
+  let clients = data.clients.filter(c => c.accountId === accountId);
+
+  if (status && status !== 'Todos') {
+    clients = clients.filter(c => c.status === status);
+  }
+
+  if (search) {
+    clients = clients.filter(c =>
+      c.name.toLowerCase().includes(search) ||
+      c.email.toLowerCase().includes(search) ||
+      c.phone.includes(search) ||
+      c.address.toLowerCase().includes(search)
+    );
+  }
+
+  clients.sort((a, b) => a.name.localeCompare(b.name));
+
+  const total = clients.length;
+  const start = (page - 1) * limit;
+  const paginated = clients.slice(start, start + limit);
+
+  res.json({ clients: paginated, total, page, limit, totalPages: Math.ceil(total / limit) });
+});
+
+app.get('/api/tickets', requireAuth, (req, res) => {
+  const accountId = req.user.accountId;
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+  const status = req.query.status;
+  const search = req.query.search?.toLowerCase();
+
+  let tickets = data.tickets.filter(t => t.accountId === accountId);
+
+  if (status && status !== 'Todos') {
+    tickets = tickets.filter(t => t.status === status);
+  }
+
+  if (search) {
+    tickets = tickets.filter(t =>
+      t.id.toLowerCase().includes(search) ||
+      t.client.toLowerCase().includes(search) ||
+      t.device.toLowerCase().includes(search) ||
+      t.issue.toLowerCase().includes(search)
+    );
+  }
+
+  tickets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const total = tickets.length;
+  const start = (page - 1) * limit;
+  const paginated = tickets.slice(start, start + limit);
+
+  res.json({ tickets: paginated, total, page, limit, totalPages: Math.ceil(total / limit) });
+});
+
+app.get('/api/audit', requireAuth, (req, res) => {
+  const accountId = req.user.accountId;
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 50));
+  const search = req.query.search?.toLowerCase();
+
+  let audit = data.audit.filter(a => a.accountId === accountId);
+
+  if (search) {
+    audit = audit.filter(a =>
+      a.title.toLowerCase().includes(search) ||
+      a.description.toLowerCase().includes(search) ||
+      a.actor.toLowerCase().includes(search) ||
+      a.action.toLowerCase().includes(search)
+    );
+  }
+
+  audit.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const total = audit.length;
+  const start = (page - 1) * limit;
+  const paginated = audit.slice(start, start + limit);
+
+  res.json({ audit: paginated, total, page, limit, totalPages: Math.ceil(total / limit) });
+});
+
 app.get('/api/auth/status', (req, res) => res.json({ hasAdmin: data.users.length > 0 }));
 app.post('/api/auth/register', rateLimit, async (req, res) => {
-  const name = text(req.body?.name, 160);
-  const email = text(req.body?.email, 240).toLowerCase();
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (name.length < 2 || !/^\S+@\S+\.\S+$/.test(email) || password.length < 12) return fail(res, 400, 'Nome, e-mail válido e senha com pelo menos 12 caracteres são obrigatórios.');
+  const validation = validateSchema(registerSchema, req.body);
+  if (!validation.success) return fail(res, 400, validation.errors.join('; '));
+  const { name, email, password } = validation.data;
   if (data.users.some(user => user.email === email)) return fail(res, 409, 'Este e-mail já está cadastrado.');
   const userId = id();
   const user = { id: userId, accountId: userId, name, email, passwordHash: hashPassword(password), role: 'admin', createdAt: now() };
@@ -393,8 +634,9 @@ app.post('/api/auth/register', rateLimit, async (req, res) => {
   res.status(201).json({ admin: publicUser(user) });
 });
 app.post('/api/auth/login', rateLimit, async (req, res) => {
-  const email = text(req.body?.email, 240).toLowerCase();
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const validation = validateSchema(loginSchema, req.body);
+  if (!validation.success) return fail(res, 400, validation.errors.join('; '));
+  const { email, password } = validation.data;
   const user = data.users.find(item => item.email === email);
   if (!user || !verifyPassword(password, user.passwordHash)) return fail(res, 401, 'E-mail ou senha incorretos.');
   const token = id();
@@ -404,7 +646,7 @@ app.post('/api/auth/login', rateLimit, async (req, res) => {
   res.setHeader('Set-Cookie', sessionCookie(token));
   res.json({ admin: publicUser(user) });
 });
-app.post('/api/auth/logout', requireAuth, async (req, res) => {
+app.post('/api/auth/logout', requireAuth, requireCsrf, async (req, res) => {
   const token = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
   if (token) await deleteSession(token);
   audit(req, 'logout', 'admin', 'Sessão encerrada', 'Administrador saiu do painel.');
@@ -413,13 +655,11 @@ app.post('/api/auth/logout', requireAuth, async (req, res) => {
   res.status(204).end();
 });
 
-app.post('/api/users', requireAuth, async (req, res) => {
+app.post('/api/users', requireAuth, requireCsrf, async (req, res) => {
   if (req.user.role !== 'admin') return fail(res, 403, 'Somente administradores podem criar usuários.');
-  const name = text(req.body?.name, 160);
-  const email = text(req.body?.email, 240).toLowerCase();
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const role = req.body?.role === 'admin' ? 'admin' : 'operator';
-  if (name.length < 2 || !/^\S+@\S+\.\S+$/.test(email) || password.length < 12) return fail(res, 400, 'Nome, e-mail válido e senha com pelo menos 12 caracteres são obrigatórios.');
+  const validation = validateSchema(userSchema, req.body);
+  if (!validation.success) return fail(res, 400, validation.errors.join('; '));
+  const { name, email, password, role } = validation.data;
   if (data.users.some(user => user.email === email)) return fail(res, 409, 'Este e-mail já está cadastrado.');
   const user = { id: id(), accountId: req.user.accountId, name, email, passwordHash: hashPassword(password), role, createdAt: now() };
   data.users.push(user);
@@ -428,20 +668,22 @@ app.post('/api/users', requireAuth, async (req, res) => {
   res.status(201).json({ user: publicUser(user), audit: entry });
 });
 
-app.put('/api/clients/:id', requireAuth, async (req, res) => {
-  const saved = clientPayload({ ...req.body, id: req.params.id });
-  if (!saved) return fail(res, 400, 'Dados do cliente inválidos.');
+app.put('/api/clients/:id', requireAuth, requireCsrf, async (req, res) => {
+  const validation = validateSchema(clientSchema, { ...req.body, id: req.params.id });
+  if (!validation.success) return fail(res, 400, validation.errors.join('; '));
+  const saved = validation.data;
   const index = data.clients.findIndex(item => item.id === saved.id && item.accountId === req.user.accountId);
   if (data.clients.some(item => item.id === saved.id) && index < 0) return fail(res, 404, 'Cliente não encontrado.');
   saved.accountId = req.user.accountId;
   const exists = index >= 0;
   if (exists) saved.createdAt = data.clients[index].createdAt;
+  saved.updatedAt = now();
   if (exists) data.clients[index] = saved; else data.clients.push(saved);
   const entry = audit(req, exists ? 'update' : 'create', 'client', saved.name, exists ? 'Cadastro do cliente atualizado.' : 'Novo cliente cadastrado.', saved);
   await persist(req.user.accountId);
   res.json({ record: saved, audit: entry });
 });
-app.delete('/api/clients/:id', requireAuth, async (req, res) => {
+app.delete('/api/clients/:id', requireAuth, requireCsrf, async (req, res) => {
   const index = data.clients.findIndex(item => item.id === req.params.id && item.accountId === req.user.accountId);
   if (index < 0) return fail(res, 404, 'Cliente não encontrado.');
   const [removed] = data.clients.splice(index, 1);
@@ -449,20 +691,29 @@ app.delete('/api/clients/:id', requireAuth, async (req, res) => {
   await persist(req.user.accountId);
   res.json({ audit: entry });
 });
-app.put('/api/tickets/:id', requireAuth, async (req, res) => {
-  const saved = ticketPayload({ ...req.body, id: req.params.id }, req.user.accountId);
-  if (!saved) return fail(res, 400, 'Dados do atendimento inválidos.');
+app.put('/api/tickets/:id', requireAuth, requireCsrf, async (req, res) => {
+  const validation = validateSchema(ticketSchema, { ...req.body, id: req.params.id });
+  if (!validation.success) return fail(res, 400, validation.errors.join('; '));
+  const saved = validation.data;
   const index = data.tickets.findIndex(item => item.id === saved.id && item.accountId === req.user.accountId);
   if (data.tickets.some(item => item.id === saved.id) && index < 0) return fail(res, 404, 'Atendimento não encontrado.');
-  saved.accountId = req.user.accountId;
+  const client = data.clients.find(item => item.id === saved.clientId && item.accountId === req.user.accountId);
+  if (!client) return fail(res, 400, 'Cliente não encontrado.');
   const exists = index >= 0;
-  if (exists) saved.createdAt = data.tickets[index].createdAt;
-  if (exists) data.tickets[index] = saved; else data.tickets.push(saved);
-  const entry = audit(req, exists ? 'update' : 'create', 'ticket', saved.id, exists ? `Atendimento de ${saved.client} atualizado.` : `Atendimento aberto para ${saved.client}.`, saved);
+  const ticketData = {
+    ...saved,
+    accountId: req.user.accountId,
+    client: client.name,
+    device: saved.device || '',
+    createdAt: exists ? data.tickets[index].createdAt : now(),
+    updatedAt: now(),
+  };
+  if (exists) data.tickets[index] = ticketData; else data.tickets.push(ticketData);
+  const entry = audit(req, exists ? 'update' : 'create', 'ticket', ticketData.id, exists ? `Atendimento de ${ticketData.client} atualizado.` : `Atendimento aberto para ${ticketData.client}.`, ticketData);
   await persist(req.user.accountId);
-  res.json({ record: saved, audit: entry });
+  res.json({ record: ticketData, audit: entry });
 });
-app.delete('/api/tickets/:id', requireAuth, async (req, res) => {
+app.delete('/api/tickets/:id', requireAuth, requireCsrf, async (req, res) => {
   const index = data.tickets.findIndex(item => item.id === req.params.id && item.accountId === req.user.accountId);
   if (index < 0) return fail(res, 404, 'Atendimento não encontrado.');
   const [removed] = data.tickets.splice(index, 1);
@@ -470,7 +721,7 @@ app.delete('/api/tickets/:id', requireAuth, async (req, res) => {
   await persist(req.user.accountId);
   res.json({ audit: entry });
 });
-app.get('/api/backup', requireAuth, async (req, res) => {
+app.get('/api/backup', requireAuth, requireCsrf, async (req, res) => {
   audit(req, 'backup', 'system', 'Backup exportado', 'Arquivo JSON gerado com clientes, atendimentos e histórico.');
   await persist(req.user.accountId);
   res.json({
@@ -492,8 +743,31 @@ if (isProduction) {
 
 await loadData();
 
-export default app;
+const server = !process.env.VERCEL ? app.listen(port, () => console.log(`Techfix server listening on http://localhost:${port}`)) : null;
 
-if (!process.env.VERCEL) {
-  app.listen(port, () => console.log(`Techfix server listening on http://localhost:${port}`));
+async function gracefulShutdown(signal) {
+  console.log(`${signal} received, shutting down gracefully...`);
+  if (server) {
+    server.close(async () => {
+      console.log('HTTP server closed');
+      if (pool) {
+        await pool.end();
+        console.log('Database pool closed');
+      }
+      process.exit(0);
+    });
+
+    setTimeout(() => {
+      console.error('Forced shutdown after timeout');
+      process.exit(1);
+    }, 10000);
+  } else {
+    if (pool) await pool.end();
+    process.exit(0);
+  }
 }
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+export default app;
