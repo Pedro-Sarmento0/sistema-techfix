@@ -533,7 +533,7 @@ function audit(req, action, entity, title, description, snapshot) {
 }
 
 async function requireCsrf(req, res, next) {
-  const token = req.headers['x-csrf-token'] || req.body._csrf;
+  const token = req.headers['x-csrf-token'] || req.body?._csrf;
   const sessionToken = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
   const sessionId = sessionToken ? sessionHash(sessionToken) : null;
 
