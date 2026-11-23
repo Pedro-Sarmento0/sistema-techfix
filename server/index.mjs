@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import express from 'express';
 import pg from 'pg';
 import {
@@ -19,6 +20,7 @@ const dataFile = process.env.TECHFIX_DATA_FILE || (process.env.VERCEL ? '/tmp/te
 const port = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
 const sessionTtlMs = 8 * 60 * 60 * 1000;
+const scrypt = promisify(crypto.scrypt);
 const attempts = new Map();
 // Production must use the explicitly configured database connection.
 // Do not silently fall back to a Vercel-managed Postgres resource, because
@@ -77,6 +79,18 @@ async function loadData() {
         admin_id TEXT NOT NULL,
         expires_at TIMESTAMPTZ NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS techfix_csrf_tokens (
+        token_hash CHAR(64) PRIMARY KEY,
+        session_hash CHAR(64) NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS techfix_csrf_expires_idx ON techfix_csrf_tokens (expires_at);
+      CREATE TABLE IF NOT EXISTS techfix_rate_limits (
+        identifier TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        reset_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS techfix_rate_limits_reset_idx ON techfix_rate_limits (reset_at);
       CREATE TABLE IF NOT EXISTS techfix_users (
         id TEXT PRIMARY KEY,
         account_id TEXT NOT NULL,
@@ -136,7 +150,7 @@ async function loadData() {
     const [usersResult, clientsResult, equipmentResult, ticketsResult, stateResult] = await Promise.all([
       pool.query('SELECT id, account_id, name, email, password_hash, role, created_at FROM techfix_users ORDER BY created_at'),
       pool.query('SELECT id, account_id, name, email, phone, address, plan, status, next_payment, contract_start, devices, notes, created_at, updated_at FROM techfix_clients ORDER BY created_at'),
-      pool.query('SELECT client_id, name, type, brand, model FROM techfix_equipment ORDER BY id'),
+      pool.query('SELECT client_id, name, type, brand, model FROM techfix_equipment ORDER BY client_id, name'),
       pool.query('SELECT id, account_id, client_id, device, type, issue, status, date, notes, created_at, updated_at FROM techfix_tickets ORDER BY created_at'),
       pool.query('SELECT payload FROM techfix_state WHERE id = 1'),
     ]);
@@ -398,21 +412,35 @@ async function deleteSession(token) {
 const csrfTokens = new Map();
 const csrfTtlMs = 60 * 60 * 1000; // 1 hour
 
-function generateCsrfToken(sessionId) {
+async function generateCsrfToken(sessionId) {
   const token = crypto.randomBytes(32).toString('hex');
-  csrfTokens.set(token, { sessionId, expiresAt: Date.now() + csrfTtlMs });
+  const expiresAt = new Date(Date.now() + csrfTtlMs);
+  if (pool) {
+    await pool.query(
+      'INSERT INTO techfix_csrf_tokens (token_hash, session_hash, expires_at) VALUES ($1, $2, $3)',
+      [sessionHash(token), sessionId, expiresAt],
+    );
+  } else {
+    csrfTokens.set(token, { sessionId, expiresAt: expiresAt.getTime() });
+  }
   return token;
 }
 
-function validateCsrfToken(token, sessionId) {
+async function validateCsrfToken(token, sessionId) {
+  if (pool) {
+    const result = await pool.query(
+      'SELECT session_hash FROM techfix_csrf_tokens WHERE token_hash = $1 AND expires_at > NOW()',
+      [sessionHash(token)],
+    );
+    return result.rows[0]?.session_hash === sessionId;
+  }
   const stored = csrfTokens.get(token);
   if (!stored) return false;
   if (stored.expiresAt < Date.now()) {
     csrfTokens.delete(token);
     return false;
   }
-  if (stored.sessionId !== sessionId) return false;
-  return true;
+  return stored.sessionId === sessionId;
 }
 
 function cleanupCsrfTokens() {
@@ -428,28 +456,52 @@ function fail(res, status, message) {
   return res.status(status).json({ error: message });
 }
 
-function hashPassword(password) {
+async function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const hash = (await scrypt(password, salt, 64)).toString('hex');
   return `scrypt:${salt}:${hash}`;
 }
 
-function verifyPassword(password, stored) {
+async function verifyPassword(password, stored) {
   const [, salt, expected] = String(stored || '').split(':');
   if (!salt || !expected) return false;
-  const actual = crypto.scryptSync(password, salt, 64);
+  const actual = await scrypt(password, salt, 64);
   const expectedBuffer = Buffer.from(expected, 'hex');
   return expectedBuffer.length === actual.length && crypto.timingSafeEqual(actual, expectedBuffer);
 }
 
-function rateLimit(req, res, next) {
-  const key = req.ip || 'unknown';
-  const current = attempts.get(key) || { count: 0, reset: Date.now() + 15 * 60 * 1000 };
-  if (Date.now() > current.reset) current.count = 0;
-  current.count += 1;
-  attempts.set(key, current);
-  if (current.count > 10) return fail(res, 429, 'Muitas tentativas. Tente novamente mais tarde.');
-  next();
+async function rateLimit(req, res, next) {
+  const key = req.ip || req.socket.remoteAddress || 'unknown';
+  try {
+    if (pool) {
+      const result = await pool.query(
+        `INSERT INTO techfix_rate_limits (identifier, attempts, reset_at)
+         VALUES ($1, 1, NOW() + INTERVAL '15 minutes')
+         ON CONFLICT (identifier) DO UPDATE SET
+           attempts = CASE WHEN techfix_rate_limits.reset_at <= NOW() THEN 1 ELSE techfix_rate_limits.attempts + 1 END,
+           reset_at = CASE WHEN techfix_rate_limits.reset_at <= NOW() THEN NOW() + INTERVAL '15 minutes' ELSE techfix_rate_limits.reset_at END
+         RETURNING attempts`,
+        [key],
+      );
+      if (result.rows[0].attempts > 10) return fail(res, 429, 'Muitas tentativas. Tente novamente mais tarde.');
+    } else {
+      const current = attempts.get(key) || { count: 0, reset: Date.now() + 15 * 60 * 1000 };
+      if (Date.now() > current.reset) {
+        current.count = 0;
+        current.reset = Date.now() + 15 * 60 * 1000;
+      }
+      current.count += 1;
+      attempts.set(key, current);
+      if (attempts.size > 5000) {
+        for (const [address, entry] of attempts) if (entry.reset < Date.now()) attempts.delete(address);
+      }
+      if (current.count > 10) return fail(res, 429, 'Muitas tentativas. Tente novamente mais tarde.');
+    }
+    return next();
+  } catch (error) {
+    console.error('Rate limit storage unavailable:', error.message);
+    return fail(res, 503, 'Autenticação temporariamente indisponível. Tente novamente.');
+  }
 }
 
 function sessionCookie(token) {
@@ -480,12 +532,12 @@ function audit(req, action, entity, title, description, snapshot) {
   return entry;
 }
 
-function requireCsrf(req, res, next) {
+async function requireCsrf(req, res, next) {
   const token = req.headers['x-csrf-token'] || req.body._csrf;
   const sessionToken = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
   const sessionId = sessionToken ? sessionHash(sessionToken) : null;
 
-  if (!token || !sessionId || !validateCsrfToken(token, sessionId)) {
+  if (!token || !sessionId || !(await validateCsrfToken(token, sessionId))) {
     return fail(res, 403, 'Token CSRF inválido ou expirado.');
   }
   next();
@@ -493,6 +545,12 @@ function requireCsrf(req, res, next) {
 
 const app = express();
 app.disable('x-powered-by');
+if (process.env.VERCEL) app.set('trust proxy', 1);
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+});
 app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -517,7 +575,7 @@ app.get('/api/csrf-token', requireAuth, (req, res) => {
   const sessionToken = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
   const sessionId = sessionToken ? sessionHash(sessionToken) : null;
   if (!sessionId) return fail(res, 401, 'Sessão inválida.');
-  const token = generateCsrfToken(sessionId);
+  const token = await generateCsrfToken(sessionId);
   res.json({ csrfToken: token });
 });
 
@@ -526,7 +584,8 @@ app.get('/api/bootstrap', requireAuth, (req, res) => {
   const clients = data.clients.filter(c => c.accountId === accountId);
   const tickets = data.tickets.filter(t => t.accountId === accountId);
   const audit = data.audit.filter(a => a.accountId === accountId).slice(0, 100);
-  res.json({ admin: publicUser(req.user), users: data.users.map(publicUser), clients, tickets, audit });
+  const users = data.users.filter(user => user.accountId === accountId).map(publicUser);
+  res.json({ admin: publicUser(req.user), users, clients, tickets, audit });
 });
 
 app.get('/api/clients', requireAuth, (req, res) => {
@@ -617,14 +676,22 @@ app.get('/api/audit', requireAuth, (req, res) => {
   res.json({ audit: paginated, total, page, limit, totalPages: Math.ceil(total / limit) });
 });
 
-app.get('/api/auth/status', (req, res) => res.json({ hasAdmin: data.users.length > 0 }));
+app.get('/api/auth/status', async (req, res) => {
+  const token = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
+  const session = token ? await getSession(token) : null;
+  const user = session && session.expiresAt > Date.now()
+    ? data.users.find(item => item.id === session.adminId)
+    : null;
+  if (!user && token) await deleteSession(token);
+  return res.json({ authenticated: Boolean(user) });
+});
 app.post('/api/auth/register', rateLimit, async (req, res) => {
   const validation = validateSchema(registerSchema, req.body);
   if (!validation.success) return fail(res, 400, validation.errors.join('; '));
   const { name, email, password } = validation.data;
   if (data.users.some(user => user.email === email)) return fail(res, 409, 'Este e-mail já está cadastrado.');
   const userId = id();
-  const user = { id: userId, accountId: userId, name, email, passwordHash: hashPassword(password), role: 'admin', createdAt: now() };
+  const user = { id: userId, accountId: userId, name, email, passwordHash: await hashPassword(password), role: 'admin', createdAt: now() };
   data.users.push(user);
   const token = id();
   await saveSession(token, user.id);
@@ -638,7 +705,7 @@ app.post('/api/auth/login', rateLimit, async (req, res) => {
   if (!validation.success) return fail(res, 400, validation.errors.join('; '));
   const { email, password } = validation.data;
   const user = data.users.find(item => item.email === email);
-  if (!user || !verifyPassword(password, user.passwordHash)) return fail(res, 401, 'E-mail ou senha incorretos.');
+  if (!user || !(await verifyPassword(password, user.passwordHash))) return fail(res, 401, 'E-mail ou senha incorretos.');
   const token = id();
   await saveSession(token, user.id);
   audit({ user }, 'login', 'admin', 'Login realizado', 'Usuário entrou no painel.');
@@ -650,7 +717,7 @@ app.post('/api/auth/logout', requireAuth, requireCsrf, async (req, res) => {
   const token = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
   if (token) await deleteSession(token);
   audit(req, 'logout', 'admin', 'Sessão encerrada', 'Administrador saiu do painel.');
-  await persist();
+  await persist(req.user.accountId);
   res.setHeader('Set-Cookie', 'techfix_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
   res.status(204).end();
 });
@@ -661,7 +728,7 @@ app.post('/api/users', requireAuth, requireCsrf, async (req, res) => {
   if (!validation.success) return fail(res, 400, validation.errors.join('; '));
   const { name, email, password, role } = validation.data;
   if (data.users.some(user => user.email === email)) return fail(res, 409, 'Este e-mail já está cadastrado.');
-  const user = { id: id(), accountId: req.user.accountId, name, email, passwordHash: hashPassword(password), role, createdAt: now() };
+  const user = { id: id(), accountId: req.user.accountId, name, email, passwordHash: await hashPassword(password), role, createdAt: now() };
   data.users.push(user);
   const entry = audit(req, 'create', 'admin', user.name, `Usuário ${role === 'admin' ? 'administrador' : 'operador'} criado.`, { id: user.id, name, email, role });
   await persist(req.user.accountId);
