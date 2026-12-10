@@ -20,6 +20,56 @@ const port = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
 const sessionTtlMs = 8 * 60 * 60 * 1000;
 const attempts = new Map();
+
+function addMonths(dateStr, months) {
+  const date = new Date(dateStr + 'T00:00:00');
+  date.setMonth(date.getMonth() + months);
+  return date.toISOString().slice(0, 10);
+}
+
+async function runMonthlyPlanReset(accountId) {
+  let updated = 0;
+  for (const client of data.clients.filter(c => c.accountId === accountId)) {
+    const today = new Date();
+    const nextPayment = new Date(client.nextPayment + 'T00:00:00');
+
+    // Reset se o próximo pagamento já passou (cliente em atraso/suspenso)
+    // ou se é dia 1 do mês (reset programado)
+    const isFirstOfMonth = today.getDate() === 1;
+    const isOverdue = nextPayment < today;
+
+    if (isFirstOfMonth || (isOverdue && (client.status === 'Atrasado' || client.status === 'Suspenso'))) {
+      client.status = 'Ativo';
+      client.nextPayment = addMonths(client.nextPayment, 1);
+      client.updatedAt = now();
+      updated++;
+    }
+  }
+  if (updated > 0) {
+    await persist(accountId);
+  }
+  return updated;
+}
+
+function scheduleMonthlyReset() {
+  const now = new Date();
+  // Calcular próximo dia 1 às 00:00
+  const nextRun = new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= 1 ? 1 : 0), 1, 0, 0, 0);
+  const msUntilNextRun = nextRun.getTime() - now.getTime();
+
+  setTimeout(async () => {
+    try {
+      for (const user of data.users.filter(u => u.role === 'admin')) {
+        await runMonthlyPlanReset(user.accountId);
+      }
+      console.log('[Monthly Reset] Reset mensal de planos executado com sucesso');
+    } catch (error) {
+      console.error('[Monthly Reset] Erro ao executar reset mensal:', error);
+    }
+    // Reagendar para o próximo mês
+    scheduleMonthlyReset();
+  }, msUntilNextRun);
+}
 // Production must use the explicitly configured database connection.
 // Do not silently fall back to a Vercel-managed Postgres resource, because
 // the application is intended to persist data in the Techfix Supabase project.
@@ -733,6 +783,13 @@ app.get('/api/backup', requireAuth, requireCsrf, async (req, res) => {
   });
 });
 
+app.post('/api/clients/reset-monthly', requireAuth, requireCsrf, async (req, res) => {
+  if (req.user.role !== 'admin') return fail(res, 403, 'Somente administradores podem executar o reset mensal.');
+  const updated = await runMonthlyPlanReset(req.user.accountId);
+  audit(req, 'reset', 'client', 'Reset mensal de planos', `Reset mensal executado manualmente. ${updated} cliente(s) atualizado(s).`, { updated });
+  res.json({ updated, message: `${updated} cliente(s) tiveram seus planos resetados para Ativo.` });
+});
+
 if (isProduction) {
   app.use(express.static(path.join(root, 'dist'), { index: 'index.html' }));
   app.use((req, res, next) => {
@@ -742,6 +799,12 @@ if (isProduction) {
 }
 
 await loadData();
+
+// Iniciar agendador de reset mensal (apenas em produção ou se não for Vercel)
+if (!process.env.VERCEL) {
+  scheduleMonthlyReset();
+  console.log('[Monthly Reset] Agendador de reset mensal iniciado (roda todo dia 1 às 00:00)');
+}
 
 const server = !process.env.VERCEL ? app.listen(port, () => console.log(`Techfix server listening on http://localhost:${port}`)) : null;
 

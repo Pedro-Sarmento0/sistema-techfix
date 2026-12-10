@@ -131,3 +131,7 @@ export async function createUser(name: string, email: string, password: string, 
 export function healthCheck() {
   return request<{ status: string; timestamp: string; database: string; uptime: number }>('/api/health');
 }
+
+export async function resetMonthlyPlans() {
+  return request<{ updated: number; message: string }>('/api/clients/reset-monthly', { method: 'POST' });
+}

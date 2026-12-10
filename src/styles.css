@@ -79,13 +79,13 @@ button:disabled {
   position: sticky;
   top: 0;
   z-index: 4;
-  height: 74px;
+  height: 68px;
   background: var(--navy);
   color: #fff;
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 0 34px;
+  padding: 0 24px;
   border-bottom: 1px solid #ffffff1f;
 }
 
@@ -154,16 +154,122 @@ button:disabled {
   color: #fff;
 }
 
+.notification-wrap {
+  position: relative;
+}
+
+.notification-button {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  color: #d4e3e7;
+  background: #ffffff10;
+  border: 1px solid #ffffff20;
+  border-radius: 8px;
+}
+
+.notification-button:hover {
+  background: #ffffff18;
+  color: #fff;
+}
+
+.notification-button b {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: #d95d57;
+  border: 2px solid var(--navy);
+  border-radius: 999px;
+  font-size: 9px;
+}
+
+.notification-popover {
+  position: absolute;
+  top: 46px;
+  right: 0;
+  width: 340px;
+  overflow: hidden;
+  color: var(--navy);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 16px 45px #0b25352b;
+}
+
+.notification-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 10px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.notification-popover > button {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--navy);
+  background: #fff;
+  border-bottom: 1px solid #edf3f4;
+  padding: 14px 16px;
+  text-align: left;
+}
+
+.notification-popover > button:hover {
+  background: #f7fbfb;
+}
+
+.notification-popover > button > svg {
+  margin-top: 2px;
+  color: var(--orange);
+  flex: 0 0 auto;
+}
+
+.notification-popover button span,
+.notification-popover button strong,
+.notification-popover button small {
+  display: block;
+}
+
+.notification-popover button strong {
+  font-size: 12px;
+}
+
+.notification-popover button small {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.notification-empty {
+  min-height: 100px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 800;
+}
+
 .sidebar {
   position: fixed;
-  inset: 74px auto 0 0;
+  inset: 68px auto 0 0;
   z-index: 3;
-  width: 250px;
+  width: 224px;
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border-right: 1px solid var(--line);
-  padding: 28px 18px;
+  padding: 22px 12px;
 }
 
 .side-label,
@@ -209,9 +315,9 @@ button:disabled {
 }
 
 .content {
-  width: calc(100% - 250px);
-  margin-left: 250px;
-  padding: 48px clamp(24px, 5vw, 72px);
+  width: calc(100% - 224px);
+  margin-left: 224px;
+  padding: 32px clamp(20px, 3.5vw, 48px);
 }
 
 .page-header {
@@ -223,9 +329,9 @@ button:disabled {
 }
 
 .page-header h1 {
-  margin: 8px 0 6px;
+  margin: 5px 0 4px;
   color: var(--navy);
-  font: 700 34px 'Space Grotesk', sans-serif;
+  font: 700 30px 'Space Grotesk', sans-serif;
 }
 
 .page-header p {
@@ -318,7 +424,7 @@ button:disabled {
 }
 
 .stat {
-  min-height: 88px;
+  min-height: 78px;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -326,8 +432,8 @@ button:disabled {
 }
 
 .stat-icon {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -914,6 +1020,30 @@ td small,
   gap: 10px;
 }
 
+.period-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: #eef4f5;
+  border-radius: 8px;
+}
+
+.period-tabs button {
+  min-height: 32px;
+  color: #6f8794;
+  background: transparent;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.period-tabs button.active {
+  color: var(--navy);
+  background: #fff;
+  box-shadow: 0 1px 4px #1a3a4a18;
+}
+
 .agenda-card {
   display: flex;
   align-items: center;
@@ -1196,7 +1326,6 @@ td small,
   }
 
   .sidebar {
-    inset-top: 66px;
     top: 66px;
     width: 270px;
     transform: translateX(-100%);

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   BadgeCheck,
+  Bell,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -310,6 +311,7 @@ function App() {
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   useEffect(() => {
     async function boot() {
@@ -429,6 +431,20 @@ function App() {
     setAudit(sortAudit(payload.audit));
   }
 
+  async function handleResetMonthlyPlans() {
+    if (!confirm('Executar reset mensal dos planos? Isso vai ativar clientes em Atrasado/Suspenso e avançar o próximo pagamento em 1 mês.')) return;
+    try {
+      const result = await api.resetMonthlyPlans();
+      alert(result.message);
+      // Recarregar dados do bootstrap
+      const payload = await api.getBootstrap<Client>();
+      setClients(payload.clients);
+      setAudit(sortAudit(payload.audit));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Erro ao executar reset mensal.');
+    }
+  }
+
   if (booting) return <Splash />;
 
   if (bootError) {
@@ -451,6 +467,9 @@ function App() {
     ['financeiro', CircleDollarSign, 'Financeiro'],
     ['alteracoes', History, 'Alterações'],
   ];
+  const overdueClients = clients.filter(client => client.status === 'Atrasado' || client.status === 'Suspenso');
+  const openTickets = tickets.filter(ticket => !['Concluído', 'Cancelado'].includes(ticket.status));
+  const notificationCount = overdueClients.length + openTickets.filter(ticket => ticket.status === 'Aguardando peça').length;
 
   return (
     <div className="app-shell">
@@ -474,6 +493,51 @@ function App() {
           <button onClick={logout} title="Sair">
             <LogOut size={16} />
           </button>
+        </div>
+        <div className="notification-wrap">
+          <button
+            className="notification-button"
+            onClick={() => setNotificationsOpen(current => !current)}
+            aria-label="Abrir notificações"
+            title="Notificações"
+          >
+            <Bell size={17} />
+            {notificationCount > 0 && <b>{notificationCount > 9 ? '9+' : notificationCount}</b>}
+          </button>
+          {notificationsOpen && (
+            <div className="notification-popover">
+              <div className="notification-head">
+                <strong>Notificações</strong>
+                <button className="icon-button" onClick={() => setNotificationsOpen(false)} aria-label="Fechar notificações">
+                  <X size={16} />
+                </button>
+              </div>
+              {overdueClients.length > 0 && (
+                <button onClick={() => { setPage('financeiro'); setNotificationsOpen(false); }}>
+                  <AlertCircle size={16} />
+                  <span>
+                    <strong>{overdueClients.length} mensalidade(s) precisam de atenção</strong>
+                    <small>Clientes atrasados ou suspensos</small>
+                  </span>
+                </button>
+              )}
+              {openTickets.filter(ticket => ticket.status === 'Aguardando peça').length > 0 && (
+                <button onClick={() => { setPage('atendimentos'); setNotificationsOpen(false); }}>
+                  <Wrench size={16} />
+                  <span>
+                    <strong>Chamados aguardando peças</strong>
+                    <small>{openTickets.filter(ticket => ticket.status === 'Aguardando peça').length} chamado(s) em espera</small>
+                  </span>
+                </button>
+              )}
+              {!notificationCount && (
+                <div className="notification-empty">
+                  <CheckCircle2 size={20} />
+                  Tudo está em ordem
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
@@ -513,7 +577,7 @@ function App() {
         {page === 'agenda' && <Agenda tickets={tickets} onEdit={saveTicket} clients={clients} />}
         {page === 'financeiro' && <Finance clients={clients} tickets={tickets} onMarkPaid={markClientPaid} onSaveClient={saveClient} />}
         {page === 'alteracoes' && <Changes audit={audit} />}
-        {page === 'configuracoes' && <SettingsPage admin={admin} users={users} clients={clients} tickets={tickets} audit={audit} onBackup={exportBackup} onCreateUser={createUser} />}
+        {page === 'configuracoes' && <SettingsPage admin={admin} users={users} clients={clients} tickets={tickets} audit={audit} onBackup={exportBackup} onCreateUser={createUser} onResetMonthly={handleResetMonthlyPlans} />}
       </main>
     </div>
   );
@@ -651,16 +715,22 @@ function PlanBar({ label, count, total, premium = false }: { label: Plan; count:
 function Clients({ clients, onSave, onDelete }: { clients: Client[]; onSave: (client: Client) => Promise<void>; onDelete: (client: Client) => Promise<void> }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<ClientStatus | 'Todos'>('Todos');
+  const [sort, setSort] = useState<'nome' | 'pagamento' | 'status'>('nome');
   const [modalClient, setModalClient] = useState<Client | null | 'new'>(null);
 
   const visible = useMemo(() => {
     const term = search.toLowerCase();
-    return clients.filter(client => {
+    const filtered = clients.filter(client => {
       const matchesSearch = [client.name, client.email, client.phone, client.address].some(value => value.toLowerCase().includes(term));
       const matchesStatus = status === 'Todos' || client.status === status;
       return matchesSearch && matchesStatus;
     });
-  }, [clients, search, status]);
+    return [...filtered].sort((left, right) => {
+      if (sort === 'pagamento') return left.nextPayment.localeCompare(right.nextPayment);
+      if (sort === 'status') return left.status.localeCompare(right.status) || left.name.localeCompare(right.name);
+      return left.name.localeCompare(right.name);
+    });
+  }, [clients, search, sort, status]);
 
   return (
     <>
@@ -689,6 +759,11 @@ function Clients({ clients, onSave, onDelete }: { clients: Client[]; onSave: (cl
               <option key={item}>{item}</option>
             ))}
           </select>
+          <select value={sort} onChange={event => setSort(event.target.value as 'nome' | 'pagamento' | 'status')} aria-label="Ordenar clientes">
+            <option value="nome">Nome</option>
+            <option value="pagamento">Próximo pagamento</option>
+            <option value="status">Status</option>
+          </select>
           <span className="result-count">{visible.length} cliente(s)</span>
         </div>
       </div>
@@ -708,7 +783,7 @@ function Clients({ clients, onSave, onDelete }: { clients: Client[]; onSave: (cl
               </tr>
             </thead>
             <tbody>
-              {visible.map(client => (
+              {clients.map(client => (
                 <tr key={client.id}>
                   <td>
                     <strong>{client.name}</strong>
@@ -1193,13 +1268,33 @@ function TicketModal({ ticket, clients, onClose, onSave }: { ticket: Ticket | nu
 
 function Agenda({ tickets, clients, onEdit }: { tickets: Ticket[]; clients: Client[]; onEdit: (ticket: Ticket) => Promise<void> }) {
   const [editing, setEditing] = useState<Ticket | null>(null);
+  const [period, setPeriod] = useState<'todos' | 'hoje' | 'semana'>('todos');
+  const today = todayInput();
+  const weekEnd = dateInputValue(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
   const scheduled = tickets
-    .filter(ticket => ticket.status === 'Agendado' || ticket.status === 'Em atendimento')
+    .filter(ticket => {
+      if (!['Agendado', 'Em atendimento'].includes(ticket.status)) return false;
+      const date = ticket.date?.slice(0, 10);
+      if (period === 'hoje') return date === today;
+      if (period === 'semana') return Boolean(date && date >= today && date <= weekEnd);
+      return true;
+    })
     .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 
   return (
     <>
-      <Header eyebrow="ROTINA" title="Agenda" subtitle="Visualize os próximos atendimentos e ajuste chamados rapidamente." />
+      <Header
+        eyebrow="ROTINA"
+        title="Agenda"
+        subtitle="Visualize os próximos atendimentos e ajuste chamados rapidamente."
+        action={
+          <div className="period-tabs" aria-label="Filtro da agenda">
+            <button className={period === 'todos' ? 'active' : ''} onClick={() => setPeriod('todos')}>Todos</button>
+            <button className={period === 'hoje' ? 'active' : ''} onClick={() => setPeriod('hoje')}>Hoje</button>
+            <button className={period === 'semana' ? 'active' : ''} onClick={() => setPeriod('semana')}>7 dias</button>
+          </div>
+        }
+      />
       <section className="agenda-list">
         {scheduled.map(ticket => (
           <div className="agenda-card" key={ticket.id}>
@@ -1243,19 +1338,68 @@ function Agenda({ tickets, clients, onEdit }: { tickets: Ticket[]; clients: Clie
 }
 
 function Finance({ clients, tickets, onMarkPaid, onSaveClient }: { clients: Client[]; tickets: Ticket[]; onMarkPaid: (client: Client) => Promise<void>; onSaveClient: (client: Client) => Promise<void> }) {
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState<ClientStatus | 'Todos'>('Todos');
   const active = clients.filter(client => client.status === 'Ativo');
   const revenue = active.reduce((sum, client) => sum + plans[client.plan].price, 0);
   const overdue = clients.filter(client => client.status === 'Atrasado');
   const doneTickets = tickets.filter(ticket => ticket.status === 'Concluído');
+  const visible = clients.filter(client => {
+    const term = search.trim().toLowerCase();
+    const matchesSearch = [client.name, client.email, client.phone].some(value => value.toLowerCase().includes(term));
+    const matchesStatus = status === 'Todos' || client.status === status;
+    return matchesSearch && matchesStatus;
+  });
+
+  function exportCsv() {
+    const rows = [
+      ['Cliente', 'Plano', 'Status', 'Proximo pagamento', 'Mensalidade'],
+      ...visible.map(client => [client.name, client.plan, client.status, client.nextPayment, plans[client.plan].price.toFixed(2).replace('.', ',')]),
+    ];
+    const csv = rows.map(row => row.map(value => `"${String(value).split('"').join('""')}"`).join(';')).join('\n');
+    const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `techfix-financeiro-${todayInput()}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <>
-      <Header eyebrow="CONTROLE" title="Financeiro" subtitle="Mensalidades, inadimplência e ações rápidas de cobrança." />
+      <Header
+        eyebrow="CONTROLE"
+        title="Financeiro"
+        subtitle="Mensalidades, inadimplência e ações rápidas de cobrança."
+        action={
+          <button className="secondary" onClick={exportCsv}>
+            <Download size={16} />
+            Exportar CSV
+          </button>
+        }
+      />
       <div className="stats-grid">
         <Stat icon={CircleDollarSign} label="Receita recorrente" value={money(revenue)} tone="green" />
         <Stat icon={BadgeCheck} label="Assinaturas ativas" value={String(active.length)} />
         <Stat icon={AlertCircle} label="Clientes atrasados" value={String(overdue.length)} tone="red" />
         <Stat icon={CheckCircle2} label="Serviços concluídos" value={String(doneTickets.length)} tone="blue" />
+      </div>
+
+      <div className="toolbar">
+        <div className="search">
+          <Search size={17} />
+          <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Buscar cliente no financeiro" />
+        </div>
+        <div className="filter-row">
+          <SlidersHorizontal size={16} />
+          <select value={status} onChange={event => setStatus(event.target.value as ClientStatus | 'Todos')}>
+            <option>Todos</option>
+            {clientStatuses.map(item => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+          <span className="result-count">{visible.length} registro(s)</span>
+        </div>
       </div>
 
       <section className="panel finance-list">
@@ -1284,7 +1428,7 @@ function Finance({ clients, tickets, onMarkPaid, onSaveClient }: { clients: Clie
             </div>
           </div>
         ))}
-        {!clients.length && <Empty icon={CircleDollarSign} text="Nenhuma mensalidade para exibir." />}
+        {!visible.length && <Empty icon={CircleDollarSign} text="Nenhuma mensalidade encontrada." />}
       </section>
     </>
   );
@@ -1340,7 +1484,7 @@ function Changes({ audit }: { audit: AuditEntry[] }) {
   );
 }
 
-function SettingsPage({ admin, users, clients, tickets, audit, onBackup, onCreateUser }: { admin: Admin; users: Admin[]; clients: Client[]; tickets: Ticket[]; audit: AuditEntry[]; onBackup: () => Promise<void>; onCreateUser: (value: { name: string; email: string; password: string; role: Admin['role'] }) => Promise<void> }) {
+function SettingsPage({ admin, users, clients, tickets, audit, onBackup, onCreateUser, onResetMonthly }: { admin: Admin; users: Admin[]; clients: Client[]; tickets: Ticket[]; audit: AuditEntry[]; onBackup: () => Promise<void>; onCreateUser: (value: { name: string; email: string; password: string; role: Admin['role'] }) => Promise<void>; onResetMonthly: () => Promise<void> }) {
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'operator' as Admin['role'] });
   const [savingUser, setSavingUser] = useState(false);
   const [userError, setUserError] = useState('');
@@ -1465,6 +1609,13 @@ function SettingsPage({ admin, users, clients, tickets, audit, onBackup, onCreat
           <div className="settings-line">
             <span>Alterações registradas</span>
             <strong>{audit.length}</strong>
+          </div>
+          <div className="settings-action">
+            <button className="secondary" onClick={onResetMonthly}>
+              <RefreshCcw size={17} />
+              Reset mensal de planos
+            </button>
+            <small>Ativa clientes em atraso/suspenso e avança próximo pagamento em 1 mês. Roda automaticamente todo dia 1.</small>
           </div>
         </div>
       </section>
