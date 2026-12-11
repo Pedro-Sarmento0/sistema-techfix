@@ -581,6 +581,7 @@ function App() {
         {page === 'alteracoes' && <Changes audit={audit} />}
         {page === 'configuracoes' && <SettingsPage admin={admin} users={users} clients={clients} tickets={tickets} audit={audit} onBackup={exportBackup} onCreateUser={createUser} onResetMonthly={handleResetMonthlyPlans} />}
       </main>
+      <AIAssistant clients={clients} />
     </div>
   );
 }
@@ -1339,13 +1340,107 @@ function Agenda({ tickets, clients, onEdit }: { tickets: Ticket[]; clients: Clie
   );
 }
 
+function AIAssistant({ clients }: { clients: Client[] }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [clientId, setClientId] = useState('');
+  const [suggestion, setSuggestion] = useState<api.CollectionSuggestion | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const selectedClient = clients.find(client => client.id === clientId);
+
+  async function generateSuggestion() {
+    if (!selectedClient) {
+      setError('Cadastre um cliente antes de pedir uma sugestão.');
+      return;
+    }
+
+    setSuggestion(null);
+    setError('');
+    setLoading(true);
+    try {
+      const result = await api.suggestCollection(selectedClient.id);
+      setSuggestion(result.suggestion);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível gerar a sugestão.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function openWhatsApp() {
+    if (!selectedClient || !suggestion) return;
+    const phone = selectedClient.phone.replace(/\D/g, '');
+    if (!phone) {
+      setError('Cadastre um telefone com DDD para abrir o WhatsApp.');
+      return;
+    }
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(suggestion.message)}`, '_blank', 'noopener,noreferrer');
+  }
+
+  return (
+    <div className="ai-assistant">
+      {isOpen && (
+        <section className="ai-assistant-panel" aria-label="Assistente de cobrança">
+          <div className="ai-assistant-head">
+            <div className="ai-avatar small" aria-hidden="true"><Bot size={19} /></div>
+            <div>
+              <strong>Assistente Techfix</strong>
+              <span>Ajuda com mensagens de cobrança</span>
+            </div>
+            <button type="button" className="icon-button" onClick={() => setIsOpen(false)} aria-label="Fechar assistente">
+              <X size={17} />
+            </button>
+          </div>
+          <div className="ai-assistant-body">
+            <label>
+              Cliente
+              <select value={clientId} onChange={event => { setClientId(event.target.value); setSuggestion(null); setError(''); }}>
+                <option value="">Selecione um cliente</option>
+                {clients.map(client => <option key={client.id} value={client.id}>{client.name} · {client.status}</option>)}
+              </select>
+            </label>
+            <button type="button" className="primary full" onClick={() => void generateSuggestion()} disabled={loading || !clients.length}>
+              <Bot size={17} />
+              {loading ? 'Preparando mensagem...' : 'Sugerir cobrança'}
+            </button>
+            {error && <div className="ai-error"><AlertCircle size={16} /> {error}</div>}
+            {suggestion && (
+              <>
+                <div className={`ai-priority ${suggestion.priority.toLowerCase()}`}>
+                  <strong>Prioridade {suggestion.priority}</strong>
+                  <span>{suggestion.reason}</span>
+                </div>
+                <label className="ai-message">
+                  Mensagem (você pode editar)
+                  <textarea value={suggestion.message} onChange={event => setSuggestion({ ...suggestion, message: event.target.value })} />
+                </label>
+                <button type="button" className="primary full" onClick={openWhatsApp}>
+                  <MessageCircle size={17} />
+                  Abrir no WhatsApp
+                </button>
+              </>
+            )}
+            <small className="ai-manual-note">O WhatsApp abre com a mensagem pronta. Você revisa e envia.</small>
+          </div>
+        </section>
+      )}
+      <button
+        type="button"
+        className="ai-assistant-toggle"
+        onClick={() => setIsOpen(current => !current)}
+        aria-label={isOpen ? 'Fechar assistente IA' : 'Abrir assistente IA'}
+        aria-expanded={isOpen}
+      >
+        <span className="ai-avatar" aria-hidden="true"><Bot size={27} /></span>
+        <span className="ai-assistant-label">Assistente IA</span>
+      </button>
+    </div>
+  );
+}
+
 function Finance({ clients, tickets, onMarkPaid, onSaveClient }: { clients: Client[]; tickets: Ticket[]; onMarkPaid: (client: Client) => Promise<void>; onSaveClient: (client: Client) => Promise<void> }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<ClientStatus | 'Todos'>('Todos');
-  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
-  const [suggestion, setSuggestion] = useState<api.CollectionSuggestion | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState('');
   const active = clients.filter(client => client.status === 'Ativo');
   const revenue = active.reduce((sum, client) => sum + plans[client.plan].price, 0);
   const overdue = clients.filter(client => client.status === 'Atrasado');
@@ -1369,32 +1464,6 @@ function Finance({ clients, tickets, onMarkPaid, onSaveClient }: { clients: Clie
     link.download = `techfix-financeiro-${todayInput()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-  }
-
-  async function generateSuggestion(client: Client) {
-    setSelectedClient(client);
-    setSuggestion(null);
-    setAiError('');
-    setAiLoading(true);
-    try {
-      const result = await api.suggestCollection(client.id);
-      setSuggestion(result.suggestion);
-    } catch (error) {
-      setAiError(error instanceof Error ? error.message : 'Não foi possível gerar a cobrança.');
-    } finally {
-      setAiLoading(false);
-    }
-  }
-
-  function openWhatsApp() {
-    if (!selectedClient) return;
-    const phone = selectedClient.phone.replace(/\D/g, '');
-    if (!phone) {
-      setAiError('Cadastre um telefone com DDD para abrir o WhatsApp.');
-      return;
-    }
-    const text = suggestion?.message || '';
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   }
 
   return (
@@ -1450,10 +1519,6 @@ function Finance({ clients, tickets, onMarkPaid, onSaveClient }: { clients: Clie
             <strong>{money(plans[client.plan].price)}</strong>
             <span className={`status ${statusClass(client.status)}`}>{client.status}</span>
             <div className="action-group">
-              <button className="secondary compact" onClick={() => void generateSuggestion(client)} disabled={aiLoading}>
-                <Bot size={15} />
-                Sugestão IA
-              </button>
               <button className="secondary compact" onClick={() => void onMarkPaid(client)}>
                 <RefreshCcw size={15} />
                 Pago
@@ -1466,45 +1531,6 @@ function Finance({ clients, tickets, onMarkPaid, onSaveClient }: { clients: Clie
         ))}
         {!visible.length && <Empty icon={CircleDollarSign} text="Nenhuma mensalidade encontrada." />}
       </section>
-
-      {selectedClient && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={event => event.target === event.currentTarget && setSelectedClient(null)}>
-          <div className="modal ai-modal" role="dialog" aria-modal="true" aria-label="Sugestão de cobrança">
-            <div className="modal-head">
-              <div>
-                <span className="eyebrow">ASSISTENTE DE COBRANÇA</span>
-                <h2>{selectedClient.name}</h2>
-              </div>
-              <button type="button" className="icon-button" onClick={() => setSelectedClient(null)} aria-label="Fechar">
-                <X size={19} />
-              </button>
-            </div>
-            {aiLoading && <p className="ai-loading"><Bot size={18} /> Gerando sugestão...</p>}
-            {aiError && <div className="ai-error"><AlertCircle size={18} /> {aiError}</div>}
-            {suggestion && (
-              <>
-                <div className={`ai-priority ${suggestion.priority.toLowerCase()}`}>
-                  <strong>Prioridade {suggestion.priority}</strong>
-                  <span>{suggestion.reason}</span>
-                </div>
-                <label className="ai-message">
-                  Mensagem sugerida
-                  <textarea value={suggestion.message} onChange={event => setSuggestion({ ...suggestion, message: event.target.value })} />
-                </label>
-              </>
-            )}
-            <div className="modal-actions">
-              <button type="button" className="secondary" onClick={() => setSelectedClient(null)}>Fechar</button>
-              {suggestion && (
-                <button type="button" className="primary" onClick={openWhatsApp}>
-                  <MessageCircle size={17} />
-                  Abrir no WhatsApp
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 }
