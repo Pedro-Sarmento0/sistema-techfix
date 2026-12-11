@@ -622,7 +622,7 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.get('/api/csrf-token', requireAuth, (req, res) => {
+app.get('/api/csrf-token', requireAuth, async (req, res) => {
   const sessionToken = req.headers.cookie?.match(/(?:^|; )techfix_session=([^;]+)/)?.[1];
   const sessionId = sessionToken ? sessionHash(sessionToken) : null;
   if (!sessionId) return fail(res, 401, 'Sessão inválida.');
