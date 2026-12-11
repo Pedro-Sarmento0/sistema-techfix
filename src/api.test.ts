@@ -77,33 +77,28 @@ describe('API Client', () => {
       expect(result).toBeUndefined();
     });
 
-    it('should request an AI collection suggestion with CSRF protection', async () => {
+    it('should send chat messages and history with CSRF protection', async () => {
       api.setCsrfToken('test-csrf-token');
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
-        json: () => Promise.resolve({
-          suggestion: {
-            priority: 'Alta',
-            reason: 'Pagamento vencido',
-            message: 'Olá!',
-          },
-        }),
+        json: () => Promise.resolve({ reply: 'Olá! Há duas mensalidades atrasadas.' }),
       });
       global.fetch = mockFetch;
+      const history: api.ChatMessage[] = [{ role: 'user', content: 'Quantos clientes tenho?' }];
 
-      const result = await api.suggestCollection('client-1');
+      const result = await api.chatWithAssistant('Quem está atrasado?', history);
 
-      expect(mockFetch).toHaveBeenCalledWith('/api/ai/collection-suggestion', {
+      expect(mockFetch).toHaveBeenCalledWith('/api/ai/chat', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': 'test-csrf-token',
         },
-        body: JSON.stringify({ clientId: 'client-1' }),
+        body: JSON.stringify({ message: 'Quem está atrasado?', history }),
       });
-      expect(result.suggestion.priority).toBe('Alta');
+      expect(result.reply).toBe('Olá! Há duas mensalidades atrasadas.');
     });
   });
 

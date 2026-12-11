@@ -48,7 +48,7 @@ export const ticketSchema = z.object({
   notes: z.string().max(2000).optional(),
 });
 
-export function validateSchema<T>(schema: z.ZodSchema<T>, data: unknown): { success: true; data: T } | { success: false; errors: string[] } {
+export function validateSchema(schema, data) {
   const result = schema.safeParse(data);
   if (result.success) {
     return { success: true, data: result.data };

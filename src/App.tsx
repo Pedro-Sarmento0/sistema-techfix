@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react';
+import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -25,6 +25,7 @@ import {
   RefreshCcw,
   Save,
   Search,
+  Send,
   Settings,
   SlidersHorizontal,
   Trash2,
@@ -1342,86 +1343,111 @@ function Agenda({ tickets, clients, onEdit }: { tickets: Ticket[]; clients: Clie
 
 function AIAssistant({ clients }: { clients: Client[] }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [clientId, setClientId] = useState('');
-  const [suggestion, setSuggestion] = useState<api.CollectionSuggestion | null>(null);
+  const [messages, setMessages] = useState<api.ChatMessage[]>([
+    { role: 'assistant', content: 'Oi! Posso ajudar com clientes, atendimentos, agenda e financeiro. O que você gostaria de saber?' },
+  ]);
+  const [draft, setDraft] = useState('');
+  const [whatsAppClientId, setWhatsAppClientId] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const selectedClient = clients.find(client => client.id === clientId);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const lastMessage = messages[messages.length - 1];
+  const latestReply = lastMessage?.role === 'assistant' && messages.length > 1 ? lastMessage.content : '';
+  const whatsAppClient = clients.find(client => client.id === whatsAppClientId);
 
-  async function generateSuggestion() {
-    if (!selectedClient) {
-      setError('Cadastre um cliente antes de pedir uma sugestão.');
-      return;
-    }
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, loading, isOpen]);
 
-    setSuggestion(null);
+  async function sendMessage(event: FormEvent) {
+    event.preventDefault();
+    const message = draft.trim();
+    if (!message || loading) return;
     setError('');
+    setDraft('');
+    const history = messages.slice(1).slice(-8);
+    setMessages(previous => [...previous, { role: 'user', content: message }]);
     setLoading(true);
     try {
-      const result = await api.suggestCollection(selectedClient.id);
-      setSuggestion(result.suggestion);
+      const result = await api.chatWithAssistant(message, history);
+      setMessages(previous => [...previous, { role: 'assistant', content: result.reply }]);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Não foi possível gerar a sugestão.');
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível obter uma resposta.');
     } finally {
       setLoading(false);
     }
   }
 
   function openWhatsApp() {
-    if (!selectedClient || !suggestion) return;
-    const phone = selectedClient.phone.replace(/\D/g, '');
+    if (!whatsAppClient || !latestReply) return;
+    const phone = whatsAppClient.phone.replace(/\D/g, '');
     if (!phone) {
       setError('Cadastre um telefone com DDD para abrir o WhatsApp.');
       return;
     }
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(suggestion.message)}`, '_blank', 'noopener,noreferrer');
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(latestReply)}`, '_blank', 'noopener,noreferrer');
   }
 
   return (
     <div className="ai-assistant">
       {isOpen && (
-        <section className="ai-assistant-panel" aria-label="Assistente de cobrança">
+        <section className="ai-assistant-panel" aria-label="Chat com o assistente Techfix">
           <div className="ai-assistant-head">
             <div className="ai-avatar small" aria-hidden="true"><Bot size={19} /></div>
             <div>
-              <strong>Assistente Techfix</strong>
-              <span>Ajuda com mensagens de cobrança</span>
+              <strong>Chat Techfix</strong>
+              <span>Clientes, chamados, agenda e financeiro</span>
             </div>
             <button type="button" className="icon-button" onClick={() => setIsOpen(false)} aria-label="Fechar assistente">
               <X size={17} />
             </button>
           </div>
-          <div className="ai-assistant-body">
-            <label>
-              Cliente
-              <select value={clientId} onChange={event => { setClientId(event.target.value); setSuggestion(null); setError(''); }}>
-                <option value="">Selecione um cliente</option>
-                {clients.map(client => <option key={client.id} value={client.id}>{client.name} · {client.status}</option>)}
-              </select>
-            </label>
-            <button type="button" className="primary full" onClick={() => void generateSuggestion()} disabled={loading || !clients.length}>
-              <Bot size={17} />
-              {loading ? 'Preparando mensagem...' : 'Sugerir cobrança'}
-            </button>
-            {error && <div className="ai-error"><AlertCircle size={16} /> {error}</div>}
-            {suggestion && (
-              <>
-                <div className={`ai-priority ${suggestion.priority.toLowerCase()}`}>
-                  <strong>Prioridade {suggestion.priority}</strong>
-                  <span>{suggestion.reason}</span>
-                </div>
-                <label className="ai-message">
-                  Mensagem (você pode editar)
-                  <textarea value={suggestion.message} onChange={event => setSuggestion({ ...suggestion, message: event.target.value })} />
-                </label>
-                <button type="button" className="primary full" onClick={openWhatsApp}>
-                  <MessageCircle size={17} />
-                  Abrir no WhatsApp
-                </button>
-              </>
-            )}
-            <small className="ai-manual-note">O WhatsApp abre com a mensagem pronta. Você revisa e envia.</small>
+          <div className="ai-chat-messages" aria-live="polite">
+            {messages.map((item, index) => (
+              <div className={`ai-chat-message ${item.role}`} key={`${item.role}-${index}`}>
+                {item.role === 'assistant' && <Bot size={15} aria-hidden="true" />}
+                <p>{item.content}</p>
+              </div>
+            ))}
+            {loading && <div className="ai-chat-typing"><Bot size={15} /> Pensando...</div>}
+            <div ref={messagesEndRef} />
           </div>
+          {error && <div className="ai-chat-error"><AlertCircle size={15} /> {error}</div>}
+          {latestReply && (
+            <div className="ai-whatsapp-action">
+              <label>
+                Preparar resposta no WhatsApp
+                <select value={whatsAppClientId} onChange={event => setWhatsAppClientId(event.target.value)}>
+                  <option value="">Escolha um cliente</option>
+                  {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
+                </select>
+              </label>
+              <button type="button" className="secondary compact" onClick={openWhatsApp} disabled={!whatsAppClient}>
+                <MessageCircle size={15} />
+                Abrir WhatsApp
+              </button>
+            </div>
+          )}
+          <form className="ai-chat-composer" onSubmit={sendMessage}>
+            <textarea
+              value={draft}
+              onChange={event => setDraft(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              maxLength={1000}
+              placeholder="Escreva sua pergunta..."
+              aria-label="Escreva sua pergunta"
+              rows={2}
+            />
+            <button type="submit" className="primary" aria-label="Enviar mensagem" disabled={loading || !draft.trim()}>
+              <Send size={17} />
+            </button>
+          </form>
+          <small className="ai-manual-note">Resumos da conta são enviados à NVIDIA para gerar respostas. Não inclua senhas ou dados sensíveis. WhatsApp só envia após sua confirmação.</small>
         </section>
       )}
       <button

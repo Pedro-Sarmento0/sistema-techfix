@@ -22,10 +22,9 @@ export type PaginatedResponse<T> = {
   totalPages: number;
 };
 
-export type CollectionSuggestion = {
-  priority: 'Alta' | 'Media' | 'Baixa';
-  reason: string;
-  message: string;
+export type ChatMessage = {
+  role: 'user' | 'assistant';
+  content: string;
 };
 
 let csrfToken: string | null = null;
@@ -142,9 +141,9 @@ export async function resetMonthlyPlans() {
   return request<{ updated: number; message: string }>('/api/clients/reset-monthly', { method: 'POST' });
 }
 
-export function suggestCollection(clientId: string) {
-  return request<{ suggestion: CollectionSuggestion }>('/api/ai/collection-suggestion', {
+export function chatWithAssistant(message: string, history: ChatMessage[]) {
+  return request<{ reply: string }>('/api/ai/chat', {
     method: 'POST',
-    body: JSON.stringify({ clientId }),
+    body: JSON.stringify({ message, history }),
   });
 }

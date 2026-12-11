@@ -21,17 +21,17 @@ npm start
 
 O servidor serve o build, exige sessão em cookie `HttpOnly`, aplica expiração e limite de tentativas, armazena apenas hash `scrypt` das senhas e valida as operações no backend. Cada cadastro cria uma conta isolada; usuários criados dentro de uma conta compartilham os dados dessa conta. Publique atrás de HTTPS para habilitar o atributo `Secure` do cookie e o HSTS.
 
-## IA para cobrança
+## Chat com IA
 
-Para usar localmente, abra o arquivo `.env` na raiz do projeto e adicione sua chave:
+O assistente flutuante conversa sobre clientes, atendimentos, agenda e financeiro da conta autenticada. Para usar localmente, adicione estas variáveis ao `.env` na raiz do projeto:
 
 ```env
 AI_API_KEY=sua-chave-da-nvidia
 AI_API_URL=https://integrate.api.nvidia.com/v1/chat/completions
-AI_MODEL=meta/llama-3.2-3b-instruct
+AI_MODEL=minimaxai/minimax-m3.1-flash
 ```
 
-O servidor carrega `.env` ao iniciar com `npm run server`. O arquivo `.env` não é enviado ao Git. Na Vercel, configure essas variáveis em **Settings → Environment Variables**. A chave fica no servidor e a IA pode apenas gerar o texto. O WhatsApp recebe uma mensagem já preenchida, mas o envio continua sendo confirmado manualmente.
+O servidor carrega `.env` ao iniciar com `npm run dev` ou `npm run server`. O arquivo `.env` não é enviado ao Git. Na Vercel, configure essas variáveis em **Settings → Environment Variables**. Para responder, o servidor envia à NVIDIA um resumo dos dados da conta, sem telefone, e-mail, endereço ou notas privadas. O assistente apenas responde; não altera registros nem envia mensagens. Você pode selecionar um cliente para abrir a última resposta no WhatsApp e confirmar o envio manualmente.
 
 ## Vercel
 
