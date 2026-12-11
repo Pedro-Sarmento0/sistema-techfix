@@ -76,6 +76,35 @@ describe('API Client', () => {
       const result = await api.logout();
       expect(result).toBeUndefined();
     });
+
+    it('should request an AI collection suggestion with CSRF protection', async () => {
+      api.setCsrfToken('test-csrf-token');
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({
+          suggestion: {
+            priority: 'Alta',
+            reason: 'Pagamento vencido',
+            message: 'Olá!',
+          },
+        }),
+      });
+      global.fetch = mockFetch;
+
+      const result = await api.suggestCollection('client-1');
+
+      expect(mockFetch).toHaveBeenCalledWith('/api/ai/collection-suggestion', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': 'test-csrf-token',
+        },
+        body: JSON.stringify({ clientId: 'client-1' }),
+      });
+      expect(result.suggestion.priority).toBe('Alta');
+    });
   });
 
   describe('CSRF token handling', () => {

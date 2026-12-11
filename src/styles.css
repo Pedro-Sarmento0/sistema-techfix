@@ -1114,6 +1114,69 @@ td small,
   display: block;
 }
 
+.ai-modal {
+  max-width: 620px;
+}
+
+.ai-loading,
+.ai-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--soft);
+}
+
+.ai-error {
+  color: var(--red);
+  background: #fff1ef;
+}
+
+.ai-priority {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-left: 4px solid var(--orange);
+  border-radius: 8px;
+  background: #fff8eb;
+}
+
+.ai-priority.alta {
+  border-left-color: var(--red);
+  background: #fff1ef;
+}
+
+.ai-priority.baixa {
+  border-left-color: var(--green);
+  background: #edf7f1;
+}
+
+.ai-priority span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.ai-message {
+  display: grid;
+  gap: 8px;
+  color: var(--navy);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.ai-message textarea {
+  min-height: 150px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 12px;
+  color: var(--navy);
+  line-height: 1.5;
+}
+
 .settings-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
