@@ -4,14 +4,16 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
     "server": "node server/index.mjs",
     "start": "node server/index.mjs --production",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0"
+    "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
+    "dev:client": "vite",
+    "dev:server": "node server/index.mjs"
   },
   "keywords": [],
   "author": "",
