@@ -613,13 +613,31 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '100kb' }));
 
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
-    timestamp: now(),
-    database: pool ? 'connected' : 'file',
-    uptime: process.uptime()
-  });
+app.get('/api/health', async (req, res) => {
+  if (!pool) {
+    return res.status(503).json({
+      status: 'error',
+      database: 'not_configured',
+      timestamp: now()
+    });
+  }
+
+  try {
+    await pool.query('SELECT 1');
+    return res.json({
+      status: 'ok',
+      database: 'connected',
+      timestamp: now(),
+      uptime: process.uptime()
+    });
+  } catch (error) {
+    console.error('[Database Health] Falha ao consultar PostgreSQL:', error);
+    return res.status(503).json({
+      status: 'error',
+      database: 'unavailable',
+      timestamp: now()
+    });
+  }
 });
 
 app.get('/api/csrf-token', requireAuth, async (req, res) => {
