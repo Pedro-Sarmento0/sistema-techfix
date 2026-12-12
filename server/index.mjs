@@ -3,8 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import tls from 'node:tls';
 import express from 'express';
 import pg from 'pg';
+import { SUPABASE_ROOT_CA } from './supabase-ca.js';
 import {
   registerSchema,
   loginSchema,
@@ -93,7 +95,8 @@ const postgresConnectionString = databaseUrl
 const pool = postgresConnectionString
   ? new pg.Pool({
       connectionString: postgresConnectionString,
-      ssl: { rejectUnauthorized: true },
+      // Strict verification stays on: trust Node's default roots plus Supabase's CA.
+      ssl: { rejectUnauthorized: true, ca: [...tls.rootCertificates, SUPABASE_ROOT_CA] },
       max: 20,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
