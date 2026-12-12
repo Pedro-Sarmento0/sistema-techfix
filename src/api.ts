@@ -29,15 +29,41 @@ export type ChatMessage = {
 
 let csrfToken: string | null = null;
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...options.headers as Record<string, string> };
-  if (csrfToken && (options.method === 'POST' || options.method === 'PUT' || options.method === 'DELETE')) {
-    headers['X-CSRF-Token'] = csrfToken;
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
   }
-  const response = await fetch(path, { ...options, credentials: 'same-origin', headers });
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = options.method?.toUpperCase() || 'GET';
+  const isMutation = ['POST', 'PUT', 'DELETE'].includes(method);
+  const requiresCsrf = isMutation && !['/api/auth/login', '/api/auth/register'].includes(path);
+
+  if (requiresCsrf && !csrfToken) await fetchCsrfToken();
+
+  const send = () => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...options.headers as Record<string, string> };
+    if (csrfToken && isMutation) headers['X-CSRF-Token'] = csrfToken;
+    return fetch(path, { ...options, credentials: 'same-origin', headers });
+  };
+
+  let response = await send();
+  if (response.status === 403 && requiresCsrf) {
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    if (body?.error === 'Token CSRF inválido ou expirado.') {
+      await fetchCsrfToken();
+      response = await send();
+    } else {
+      throw new ApiError(body?.error || 'Não foi possível concluir a operação.', response.status);
+    }
+  }
+
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error || 'Não foi possível concluir a operação.');
+    if (response.status === 401) csrfToken = null;
+    throw new ApiError(body?.error || 'Não foi possível concluir a operação.', response.status);
   }
   return response.status === 204 ? (undefined as T) : response.json() as Promise<T>;
 }
@@ -47,11 +73,16 @@ export function setCsrfToken(token: string | null) {
 }
 
 export async function fetchCsrfToken() {
+  csrfToken = null;
   const response = await fetch('/api/csrf-token', { credentials: 'same-origin' });
-  if (response.ok) {
-    const data = await response.json();
-    csrfToken = data.csrfToken || null;
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    if (response.status === 401) csrfToken = null;
+    throw new ApiError(body?.error || 'Não foi possível atualizar a proteção da sessão.', response.status);
   }
+  const data = await response.json() as { csrfToken?: string };
+  if (!data.csrfToken) throw new ApiError('O servidor não retornou um token de segurança.', response.status);
+  csrfToken = data.csrfToken;
 }
 
 export function getAuthStatus() {

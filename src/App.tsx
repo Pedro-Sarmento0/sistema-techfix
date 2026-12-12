@@ -322,15 +322,23 @@ function App() {
         const status = await api.getAuthStatus();
         if (status.authenticated) {
           const saved = await api.getBootstrap<Client | Ticket>();
-          setAdmin(saved.admin);
           setUsers(saved.users);
           setClients(saved.clients as Client[]);
           setTickets(saved.tickets as Ticket[]);
           setAudit(sortAudit(saved.audit));
+          setAdmin(saved.admin);
+        } else {
+          api.setCsrfToken(null);
         }
       } catch (error) {
-        console.error(error);
-        setBootError('Não foi possível conectar ao servidor.');
+        if (error instanceof api.ApiError && error.status === 401) {
+          api.setCsrfToken(null);
+          setAdmin(null);
+          setBootError('');
+        } else {
+          console.error(error);
+          setBootError('Não foi possível conectar ao servidor.');
+        }
       } finally {
         setBooting(false);
       }
@@ -341,17 +349,30 @@ function App() {
 
   async function handleLogin(value: { name: string; email: string; password: string }, isNew: boolean) {
     const result = isNew ? await api.register(value.name, value.email, value.password) : await api.login(value.email, value.password);
-    setAdmin(result.admin);
     const saved = await api.getBootstrap<Client | Ticket>();
     setUsers(saved.users);
     setClients(saved.clients as Client[]);
     setTickets(saved.tickets as Ticket[]);
     setAudit(sortAudit(saved.audit));
+    setAdmin(saved.admin || result.admin);
   }
 
   async function logout() {
-    await api.logout();
+    try {
+      await api.logout();
+    } catch (error) {
+      if (!(error instanceof api.ApiError && error.status === 401)) throw error;
+    }
+    handleSessionExpired();
+  }
+
+  function handleSessionExpired() {
+    api.setCsrfToken(null);
     setAdmin(null);
+    setUsers([]);
+    setClients([]);
+    setTickets([]);
+    setAudit([]);
   }
 
   async function createUser(value: { name: string; email: string; password: string; role: Admin['role'] }) {
@@ -582,7 +603,7 @@ function App() {
         {page === 'alteracoes' && <Changes audit={audit} />}
         {page === 'configuracoes' && <SettingsPage admin={admin} users={users} clients={clients} tickets={tickets} audit={audit} onBackup={exportBackup} onCreateUser={createUser} onResetMonthly={handleResetMonthlyPlans} />}
       </main>
-      <AIAssistant clients={clients} />
+      <AIAssistant clients={clients} onSessionExpired={handleSessionExpired} />
     </div>
   );
 }
@@ -1341,7 +1362,7 @@ function Agenda({ tickets, clients, onEdit }: { tickets: Ticket[]; clients: Clie
   );
 }
 
-function AIAssistant({ clients }: { clients: Client[] }) {
+function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessionExpired: () => void }) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<api.ChatMessage[]>([
     { role: 'assistant', content: 'Oi! Posso ajudar com clientes, atendimentos, agenda e financeiro. O que você gostaria de saber?' },
@@ -1372,6 +1393,7 @@ function AIAssistant({ clients }: { clients: Client[] }) {
       const result = await api.chatWithAssistant(message, history);
       setMessages(previous => [...previous, { role: 'assistant', content: result.reply }]);
     } catch (requestError) {
+      if (requestError instanceof api.ApiError && requestError.status === 401) onSessionExpired();
       setError(requestError instanceof Error ? requestError.message : 'Não foi possível obter uma resposta.');
     } finally {
       setLoading(false);

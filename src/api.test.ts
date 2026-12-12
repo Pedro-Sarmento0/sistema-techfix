@@ -35,11 +35,17 @@ describe('API Client', () => {
       api.setCsrfToken('test-csrf-token');
       const mockResponse = { admin: { id: '1', name: 'Test', email: 'test@test.com', role: 'admin' } };
 
-      const mockFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(mockResponse),
-        status: 201,
-      });
+      const mockFetch = vi.fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve(mockResponse),
+          status: 201,
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ csrfToken: 'new-csrf-token' }),
+          status: 200,
+        });
       global.fetch = mockFetch;
 
       await api.register('Test', 'test@test.com', 'password123');
@@ -67,6 +73,7 @@ describe('API Client', () => {
     });
 
     it('should handle 204 No Content', async () => {
+      api.setCsrfToken('test-csrf-token');
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 204,
@@ -100,12 +107,41 @@ describe('API Client', () => {
       });
       expect(result.reply).toBe('Olá! Há duas mensalidades atrasadas.');
     });
+
+    it('refreshes an expired CSRF token and retries the protected request once', async () => {
+      api.setCsrfToken('expired-csrf-token');
+      const mockFetch = vi.fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({ error: 'Token CSRF inválido ou expirado.' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ csrfToken: 'fresh-csrf-token' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ reply: 'Tudo certo.' }),
+        });
+      global.fetch = mockFetch;
+
+      const result = await api.chatWithAssistant('Oi', []);
+
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(mockFetch).toHaveBeenNthCalledWith(2, '/api/csrf-token', { credentials: 'same-origin' });
+      expect(mockFetch.mock.calls[2][1].headers['X-CSRF-Token']).toBe('fresh-csrf-token');
+      expect(result.reply).toBe('Tudo certo.');
+    });
   });
 
   describe('CSRF token handling', () => {
     it('should fetch and store CSRF token', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
+        status: 200,
         json: () => Promise.resolve({ csrfToken: 'new-csrf-token' }),
       });
       global.fetch = mockFetch;
