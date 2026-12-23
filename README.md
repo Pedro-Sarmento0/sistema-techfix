@@ -28,7 +28,7 @@ O assistente flutuante conversa sobre clientes, atendimentos, agenda e financeir
 ```env
 AI_API_KEY=sua-chave-da-nvidia
 AI_API_URL=https://integrate.api.nvidia.com/v1/chat/completions
-AI_MODEL=minimaxai/minimax-m3.1-flash
+AI_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
 AI_TIMEOUT_MS=45000
 ```
 
