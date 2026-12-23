@@ -854,7 +854,10 @@ app.post('/api/ai/chat', requireAuth, requireCsrf, async (req, res) => {
   };
 
   const apiUrl = process.env.AI_API_URL || 'https://integrate.api.nvidia.com/v1/chat/completions';
-  const model = process.env.AI_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const configuredModel = process.env.AI_MODEL;
+  const model = configuredModel === 'minimaxai/minimax-m3.1-flash'
+    ? 'nvidia/nemotron-3.5-lightning-30b-a3b'
+    : (configuredModel || 'nvidia/nemotron-3.5-lightning-30b-a3b');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), aiTimeoutMs);
 
