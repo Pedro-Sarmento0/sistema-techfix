@@ -28,6 +28,19 @@ const aiChatAttempts = new Map();
 const databaseStatementTimeoutMs = 10000;
 const aiTimeoutMs = Math.min(55000, Math.max(1000, Number.parseInt(process.env.AI_TIMEOUT_MS, 10) || 45000));
 
+function extractAssistantContent(payload) {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .filter(part => part && typeof part.text === 'string')
+      .map(part => part.text)
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
 class PersistenceError extends Error {
   constructor() {
     super('Persistence failed');
@@ -854,10 +867,9 @@ app.post('/api/ai/chat', requireAuth, requireCsrf, async (req, res) => {
   };
 
   const apiUrl = process.env.AI_API_URL || 'https://integrate.api.nvidia.com/v1/chat/completions';
-  const configuredModel = process.env.AI_MODEL;
-  const model = configuredModel === 'minimaxai/minimax-m3.1-flash'
-    ? 'nvidia/nemotron-3.5-lightning-30b-a3b'
-    : (configuredModel || 'nvidia/nemotron-3.5-lightning-30b-a3b');
+  // Respeita o modelo configurado no ambiente. Não substitua silenciosamente
+  // o modelo escolhido por outro provedor/modelo.
+  const model = process.env.AI_MODEL?.trim() || 'nvidia/nemotron-3.5-lightning-30b-a3b';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), aiTimeoutMs);
 
@@ -899,18 +911,26 @@ app.post('/api/ai/chat', requireAuth, requireCsrf, async (req, res) => {
       return fail(res, 502, 'O serviço de IA está indisponível. Tente novamente.');
     }
 
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) {
+    const payload = await response.json().catch(() => null);
+    const content = extractAssistantContent(payload);
+    if (!content) {
+      const firstChoice = payload?.choices?.[0];
+      const providerMessage = firstChoice?.message;
       console.error(JSON.stringify({
         event: 'request_failed',
         requestId: req.requestId,
         operation: 'ai_provider',
         failure: 'invalid_provider_response',
+        model,
+        payloadKeys: payload && typeof payload === 'object' ? Object.keys(payload).slice(0, 20) : [],
+        choiceCount: Array.isArray(payload?.choices) ? payload.choices.length : 0,
+        messageKeys: providerMessage && typeof providerMessage === 'object' ? Object.keys(providerMessage).slice(0, 20) : [],
+        contentType: Array.isArray(providerMessage?.content) ? 'array' : typeof providerMessage?.content,
+        finishReason: typeof firstChoice?.finish_reason === 'string' ? firstChoice.finish_reason : null,
       }));
       return fail(res, 502, 'O serviço de IA retornou uma resposta inválida. Tente novamente.');
     }
-    res.json({ reply: content.trim().slice(0, 4000) });
+    res.json({ reply: content.slice(0, 4000) });
   } catch (error) {
     const timedOut = error?.name === 'AbortError';
     console.error(JSON.stringify({
