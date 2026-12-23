@@ -14,6 +14,8 @@ const dataFile = path.join(dataDirectory, `.integration-${randomUUID()}.json`);
 const serverPath = path.join(root, 'server', 'index.mjs');
 let provider;
 let providerUrl;
+let providerMode = 'timeout';
+let receivedModel = null;
 let serverProcess;
 let port;
 let baseUrl;
@@ -104,14 +106,35 @@ function client(id, name = `Client ${id}`) {
 describe('server integration boundaries', () => {
   beforeAll(async () => {
     provider = createServer((req, res) => {
-      req.resume();
-      const timer = setTimeout(() => {
-        if (!res.destroyed) {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ choices: [{ message: { content: 'Delayed answer' } }] }));
+      let requestBody = '';
+      req.setEncoding('utf8');
+      req.on('data', chunk => { requestBody += chunk; });
+      req.on('end', () => {
+        try {
+          receivedModel = JSON.parse(requestBody).model;
+        } catch {
+          receivedModel = null;
         }
-      }, 3000);
-      res.on('close', () => clearTimeout(timer));
+
+        if (providerMode === 'valid') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: 'Resposta de teste' } }] }));
+          return;
+        }
+        if (providerMode === 'invalid') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ choices: [{ message: { content: null } }] }));
+          return;
+        }
+
+        const timer = setTimeout(() => {
+          if (!res.destroyed) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { content: 'Delayed answer' } }] }));
+          }
+        }, 3000);
+        res.on('close', () => clearTimeout(timer));
+      });
     });
     provider.listen(0, '127.0.0.1');
     await once(provider, 'listening');
@@ -189,6 +212,25 @@ describe('server integration boundaries', () => {
     }));
     expect(saves.map(response => response.status)).toEqual(concurrentIds.map(() => 200));
 
+    providerMode = 'valid';
+    const validAiResponse = await apiRequest('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ message: 'Pergunta de teste', history: [] }),
+    });
+    expect(validAiResponse.status).toBe(200);
+    expect(await validAiResponse.json()).toEqual({ reply: 'Resposta de teste' });
+    expect(receivedModel).toBe('integration-test-model');
+
+    providerMode = 'invalid';
+    const invalidAiResponse = await apiRequest('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ message: 'Resposta inválida', history: [] }),
+    });
+    expect(invalidAiResponse.status).toBe(502);
+
+    providerMode = 'timeout';
     const timeout = await apiRequest('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
