@@ -1306,10 +1306,15 @@ td small,
 
 .ai-chat-error {
   display: flex;
+  align-items: center;
   gap: 7px;
   margin: 0 16px 10px;
   color: var(--red);
   font-size: 12px;
+}
+
+.ai-chat-error span {
+  flex: 1;
 }
 
 .ai-chat-composer {

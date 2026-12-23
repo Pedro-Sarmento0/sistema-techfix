@@ -108,6 +108,29 @@ describe('API Client', () => {
       expect(result.reply).toBe('Olá! Há duas mensalidades atrasadas.');
     });
 
+    it('maps AI timeout errors to actionable text without exposing server details', async () => {
+      api.setCsrfToken('test-csrf-token');
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 504,
+        json: () => Promise.resolve({ error: 'Stack trace: internal-provider-secret' }),
+        headers: { get: () => 'request-504' },
+      });
+      global.fetch = mockFetch;
+      const controller = new AbortController();
+
+      await expect(api.chatWithAssistant('Oi', [], controller.signal))
+        .rejects.toMatchObject({
+          message: 'A resposta demorou demais. Sua pergunta foi mantida para tentar novamente.',
+          status: 504,
+          requestId: 'request-504',
+        });
+
+      expect(mockFetch).toHaveBeenCalledWith('/api/ai/chat', expect.objectContaining({
+        signal: controller.signal,
+      }));
+    });
+
     it('refreshes an expired CSRF token and retries the protected request once', async () => {
       api.setCsrfToken('expired-csrf-token');
       const mockFetch = vi.fn()

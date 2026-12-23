@@ -25,6 +25,15 @@ const sessionTtlMs = 8 * 60 * 60 * 1000;
 const scrypt = promisify(crypto.scrypt);
 const attempts = new Map();
 const aiChatAttempts = new Map();
+const databaseStatementTimeoutMs = 10000;
+const aiTimeoutMs = Math.min(55000, Math.max(1000, Number.parseInt(process.env.AI_TIMEOUT_MS, 10) || 45000));
+
+class PersistenceError extends Error {
+  constructor() {
+    super('Persistence failed');
+    this.name = 'PersistenceError';
+  }
+}
 
 function addMonths(dateStr, months) {
   const date = new Date(dateStr + 'T00:00:00');
@@ -100,9 +109,13 @@ const pool = postgresConnectionString
       max: 20,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
+      statement_timeout: databaseStatementTimeoutMs,
+      query_timeout: databaseStatementTimeoutMs + 5000,
+      idle_in_transaction_session_timeout: databaseStatementTimeoutMs + 5000,
     })
   : null;
 let data;
+let persistenceQueue = Promise.resolve();
 
 const emptyData = () => ({ users: [], clients: [], tickets: [], audit: [] });
 
@@ -281,13 +294,20 @@ async function loadData() {
 }
 
 async function persist(accountId) {
+  const operation = persistenceQueue.then(() => persistSnapshot(accountId));
+  persistenceQueue = operation.catch(() => {});
+  return operation;
+}
+
+async function persistSnapshot(accountId) {
+  const snapshot = JSON.parse(JSON.stringify(data));
   if (pool) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
       // Upsert users
-      for (const user of data.users.filter(item => item.accountId === accountId)) {
+      for (const user of snapshot.users.filter(item => item.accountId === accountId)) {
         await client.query(
           `INSERT INTO techfix_users (id, account_id, name, email, password_hash, role, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -301,7 +321,7 @@ async function persist(accountId) {
       }
 
       // Upsert clients
-      for (const saved of data.clients.filter(item => item.accountId === accountId)) {
+      for (const saved of snapshot.clients.filter(item => item.accountId === accountId)) {
         await client.query(
           `INSERT INTO techfix_clients
              (id, account_id, name, email, phone, address, plan, status, next_payment, contract_start, devices, notes, created_at, updated_at)
@@ -349,7 +369,7 @@ async function persist(accountId) {
       }
 
       // Remove clients not in current list
-      const clientIds = data.clients.filter(item => item.accountId === accountId).map(c => c.id);
+      const clientIds = snapshot.clients.filter(item => item.accountId === accountId).map(c => c.id);
       if (clientIds.length > 0) {
         await client.query(
           `DELETE FROM techfix_clients WHERE account_id = $1 AND id NOT IN (${clientIds.map((_, i) => `$${i + 2}`).join(', ')})`,
@@ -360,7 +380,7 @@ async function persist(accountId) {
       }
 
       // Upsert tickets
-      for (const ticket of data.tickets.filter(item => item.accountId === accountId)) {
+      for (const ticket of snapshot.tickets.filter(item => item.accountId === accountId)) {
         await client.query(
           `INSERT INTO techfix_tickets
              (id, account_id, client_id, device, type, issue, status, date, notes, created_at, updated_at)
@@ -382,7 +402,7 @@ async function persist(accountId) {
       }
 
       // Remove tickets not in current list
-      const ticketIds = data.tickets.filter(item => item.accountId === accountId).map(t => t.id);
+      const ticketIds = snapshot.tickets.filter(item => item.accountId === accountId).map(t => t.id);
       if (ticketIds.length > 0) {
         await client.query(
           `DELETE FROM techfix_tickets WHERE account_id = $1 AND id NOT IN (${ticketIds.map((_, i) => `$${i + 2}`).join(', ')})`,
@@ -395,7 +415,7 @@ async function persist(accountId) {
       // Upsert audit state
       const currentState = await client.query('SELECT payload FROM techfix_state WHERE id = 1 FOR UPDATE');
       const existingAudit = currentState.rows[0]?.payload?.audit ?? [];
-      const scopedAudit = data.audit.filter(entry => entry.accountId === accountId);
+      const scopedAudit = snapshot.audit.filter(entry => entry.accountId === accountId);
       const otherAudit = existingAudit.filter(entry => entry.accountId !== accountId);
       await client.query(
         `INSERT INTO techfix_state (id, payload, updated_at) VALUES (1, $1::jsonb, NOW())
@@ -404,7 +424,7 @@ async function persist(accountId) {
       );
 
       // Remove users not in current list (but keep at least the first admin)
-      const userIds = data.users.filter(item => item.accountId === accountId).map(u => u.id);
+      const userIds = snapshot.users.filter(item => item.accountId === accountId).map(u => u.id);
       if (userIds.length > 0) {
         await client.query(
           `DELETE FROM techfix_users WHERE account_id = $1 AND id NOT IN (${userIds.map((_, i) => `$${i + 2}`).join(', ')})`,
@@ -423,9 +443,13 @@ async function persist(accountId) {
   }
 
   await fs.mkdir(path.dirname(dataFile), { recursive: true });
-  const temporary = `${dataFile}.tmp`;
-  await fs.writeFile(temporary, JSON.stringify(data, null, 2), { mode: 0o600 });
-  await fs.rename(temporary, dataFile);
+  const temporary = `${dataFile}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
+    await fs.rename(temporary, dataFile);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+  }
 }
 
 const id = () => crypto.randomUUID();
@@ -510,6 +534,14 @@ function fail(res, status, message) {
   return res.status(status).json({ error: message });
 }
 
+async function persistRequest(req, accountId) {
+  try {
+    await persist(accountId);
+  } catch {
+    throw new PersistenceError();
+  }
+}
+
 async function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = (await scrypt(password, salt, 64)).toString('hex');
@@ -552,8 +584,13 @@ async function rateLimit(req, res, next) {
       if (current.count > 10) return fail(res, 429, 'Muitas tentativas. Tente novamente mais tarde.');
     }
     return next();
-  } catch (error) {
-    console.error('Rate limit storage unavailable:', error.message);
+  } catch {
+    console.error(JSON.stringify({
+      event: 'request_failed',
+      requestId: req.requestId,
+      operation: 'rate_limit',
+      failure: 'storage_unavailable',
+    }));
     return fail(res, 503, 'Autenticação temporariamente indisponível. Tente novamente.');
   }
 }
@@ -600,6 +637,11 @@ async function requireCsrf(req, res, next) {
 const app = express();
 app.disable('x-powered-by');
 if (process.env.VERCEL) app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  req.requestId = crypto.randomUUID();
+  res.setHeader('X-Request-Id', req.requestId);
+  next();
+});
 app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, private');
   res.setHeader('Pragma', 'no-cache');
@@ -633,8 +675,13 @@ app.get('/api/health', async (req, res) => {
       timestamp: now(),
       uptime: process.uptime()
     });
-  } catch (error) {
-    console.error('[Database Health] Falha ao consultar PostgreSQL:', error);
+  } catch {
+    console.error(JSON.stringify({
+      event: 'request_failed',
+      requestId: req.requestId,
+      operation: 'database_health',
+      failure: 'storage_unavailable',
+    }));
     return res.status(503).json({
       status: 'error',
       database: 'unavailable',
@@ -809,7 +856,7 @@ app.post('/api/ai/chat', requireAuth, requireCsrf, async (req, res) => {
   const apiUrl = process.env.AI_API_URL || 'https://integrate.api.nvidia.com/v1/chat/completions';
   const model = process.env.AI_MODEL || 'minimaxai/minimax-m3.1-flash';
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(() => controller.abort(), aiTimeoutMs);
 
   try {
     const response = await fetch(apiUrl, {
@@ -839,18 +886,38 @@ app.post('/api/ai/chat', requireAuth, requireCsrf, async (req, res) => {
     });
 
     if (!response.ok) {
-      console.error('[AI] Fornecedor respondeu com erro:', response.status);
-      return fail(res, 502, 'Não foi possível gerar a cobrança agora.');
+      console.error(JSON.stringify({
+        event: 'request_failed',
+        requestId: req.requestId,
+        operation: 'ai_provider',
+        failure: 'provider_rejected',
+        status: response.status,
+      }));
+      return fail(res, 502, 'O serviço de IA está indisponível. Tente novamente.');
     }
 
     const payload = await response.json();
     const content = payload?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) return fail(res, 502, 'Resposta inválida da IA.');
+    if (typeof content !== 'string' || !content.trim()) {
+      console.error(JSON.stringify({
+        event: 'request_failed',
+        requestId: req.requestId,
+        operation: 'ai_provider',
+        failure: 'invalid_provider_response',
+      }));
+      return fail(res, 502, 'O serviço de IA retornou uma resposta inválida. Tente novamente.');
+    }
     res.json({ reply: content.trim().slice(0, 4000) });
   } catch (error) {
-    if (error?.name === 'AbortError') return fail(res, 504, 'A IA demorou demais para responder.');
-    console.error('[AI] Erro ao consultar fornecedor:', error?.message || 'erro desconhecido');
-    return fail(res, 502, 'Não foi possível gerar a cobrança agora.');
+    const timedOut = error?.name === 'AbortError';
+    console.error(JSON.stringify({
+      event: 'request_failed',
+      requestId: req.requestId,
+      operation: 'ai_provider',
+      failure: timedOut ? 'timeout' : 'provider_unavailable',
+    }));
+    if (timedOut) return fail(res, 504, 'A IA demorou demais para responder.');
+    return fail(res, 502, 'O serviço de IA está indisponível. Tente novamente.');
   } finally {
     clearTimeout(timeout);
   }
@@ -923,11 +990,19 @@ app.put('/api/clients/:id', requireAuth, requireCsrf, async (req, res) => {
   if (data.clients.some(item => item.id === saved.id) && index < 0) return fail(res, 404, 'Cliente não encontrado.');
   saved.accountId = req.user.accountId;
   const exists = index >= 0;
-  if (exists) saved.createdAt = data.clients[index].createdAt;
+  saved.createdAt = exists ? data.clients[index].createdAt : now();
   saved.updatedAt = now();
+  const previous = exists ? data.clients[index] : null;
   if (exists) data.clients[index] = saved; else data.clients.push(saved);
   const entry = audit(req, exists ? 'update' : 'create', 'client', saved.name, exists ? 'Cadastro do cliente atualizado.' : 'Novo cliente cadastrado.', saved);
-  await persist(req.user.accountId);
+  try {
+    await persistRequest(req, req.user.accountId);
+  } catch (error) {
+    if (exists && data.clients[index] === saved) data.clients[index] = previous;
+    else if (!exists) data.clients = data.clients.filter(item => item !== saved);
+    data.audit = data.audit.filter(item => item.id !== entry.id);
+    throw error;
+  }
   res.json({ record: saved, audit: entry });
 });
 app.delete('/api/clients/:id', requireAuth, requireCsrf, async (req, res) => {
@@ -988,8 +1063,25 @@ app.post('/api/clients/reset-monthly', requireAuth, requireCsrf, async (req, res
 });
 
 app.use((error, req, res, next) => {
-  console.error('[API] Erro não tratado:', error);
   if (res.headersSent) return next(error);
+  if (error instanceof PersistenceError) {
+    console.error(JSON.stringify({
+      event: 'request_failed',
+      requestId: req.requestId,
+      operation: 'persistence',
+      failure: 'storage_unavailable',
+    }));
+    return fail(res, 503, 'Não foi possível salvar os dados. Tente novamente.');
+  }
+  const invalidBody = error?.type === 'entity.parse.failed' || error instanceof SyntaxError;
+  if (error?.type === 'entity.too.large') return fail(res, 413, 'Requisição muito grande.');
+  console.error(JSON.stringify({
+    event: 'request_failed',
+    requestId: req.requestId,
+    operation: 'api',
+    failure: invalidBody ? 'invalid_request_body' : 'unhandled_error',
+  }));
+  if (invalidBody) return fail(res, 400, 'Corpo da requisição inválido.');
   return fail(res, 500, 'Não foi possível concluir a operação. Tente novamente.');
 });
 

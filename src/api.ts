@@ -30,7 +30,7 @@ export type ChatMessage = {
 let csrfToken: string | null = null;
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(message: string, public readonly status: number, public readonly requestId?: string) {
     super(message);
     this.name = 'ApiError';
   }
@@ -56,14 +56,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       await fetchCsrfToken();
       response = await send();
     } else {
-      throw new ApiError(body?.error || 'Não foi possível concluir a operação.', response.status);
+      throw new ApiError(body?.error || 'Não foi possível concluir a operação.', response.status, response.headers?.get('x-request-id') || undefined);
     }
   }
 
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
     if (response.status === 401) csrfToken = null;
-    throw new ApiError(body?.error || 'Não foi possível concluir a operação.', response.status);
+    throw new ApiError(body?.error || 'Não foi possível concluir a operação.', response.status, response.headers?.get('x-request-id') || undefined);
   }
   return response.status === 204 ? (undefined as T) : response.json() as Promise<T>;
 }
@@ -78,7 +78,7 @@ export async function fetchCsrfToken() {
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
     if (response.status === 401) csrfToken = null;
-    throw new ApiError(body?.error || 'Não foi possível atualizar a proteção da sessão.', response.status);
+    throw new ApiError(body?.error || 'Não foi possível atualizar a proteção da sessão.', response.status, response.headers?.get('x-request-id') || undefined);
   }
   const data = await response.json() as { csrfToken?: string };
   if (!data.csrfToken) throw new ApiError('O servidor não retornou um token de segurança.', response.status);
@@ -172,9 +172,29 @@ export async function resetMonthlyPlans() {
   return request<{ updated: number; message: string }>('/api/clients/reset-monthly', { method: 'POST' });
 }
 
-export function chatWithAssistant(message: string, history: ChatMessage[]) {
-  return request<{ reply: string }>('/api/ai/chat', {
-    method: 'POST',
-    body: JSON.stringify({ message, history }),
-  });
+export async function chatWithAssistant(message: string, history: ChatMessage[], signal?: AbortSignal) {
+  try {
+    return await request<{ reply: string }>('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, history }),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+
+    if (error instanceof ApiError) {
+      const messages: Record<number, string> = {
+        400: 'Não foi possível enviar essa pergunta. Revise o texto e tente novamente.',
+        401: 'Sua sessão expirou. Entre novamente para continuar.',
+        403: 'A proteção da sessão expirou. Atualize a página e tente novamente.',
+        429: 'Limite de mensagens atingido. Tente novamente em alguns minutos.',
+        502: 'Não foi possível gerar uma resposta agora. Tente novamente.',
+        503: 'Assistente temporariamente indisponível. Tente novamente mais tarde.',
+        504: 'A resposta demorou demais. Sua pergunta foi mantida para tentar novamente.',
+      };
+      throw new ApiError(messages[error.status] || 'Não foi possível obter uma resposta. Tente novamente.', error.status, error.requestId);
+    }
+
+    throw new Error('Não foi possível conectar ao assistente. Verifique sua conexão e tente novamente.');
+  }
 }

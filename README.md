@@ -29,9 +29,10 @@ O assistente flutuante conversa sobre clientes, atendimentos, agenda e financeir
 AI_API_KEY=sua-chave-da-nvidia
 AI_API_URL=https://integrate.api.nvidia.com/v1/chat/completions
 AI_MODEL=minimaxai/minimax-m3.1-flash
+AI_TIMEOUT_MS=45000
 ```
 
-O servidor carrega `.env` ao iniciar com `npm run dev` ou `npm run server`. O arquivo `.env` não é enviado ao Git. Na Vercel, configure essas variáveis em **Settings → Environment Variables**. Para responder, o servidor envia à NVIDIA um resumo dos dados da conta, sem telefone, e-mail, endereço ou notas privadas. O assistente apenas responde; não altera registros nem envia mensagens. Você pode selecionar um cliente para abrir a última resposta no WhatsApp e confirmar o envio manualmente.
+O servidor carrega `.env` ao iniciar com `npm run dev` ou `npm run server`. `AI_TIMEOUT_MS` controla o tempo máximo em milissegundos (1.000–55.000; padrão 45.000). O arquivo `.env` não é enviado ao Git. Na Vercel, configure essas variáveis em **Settings → Environment Variables**. A função da API permite até 60 segundos para que o provedor possa atingir o timeout configurado. Para responder, o servidor envia à NVIDIA um resumo dos dados da conta, sem telefone, e-mail, endereço ou notas privadas. O assistente apenas responde; não altera registros nem envia mensagens. Você pode selecionar um cliente para abrir a última resposta no WhatsApp e confirmar o envio manualmente.
 
 ## Vercel
 

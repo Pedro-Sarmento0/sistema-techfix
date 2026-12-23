@@ -79,7 +79,6 @@ const plans: Record<Plan, { price: number; devices: number }> = {
 
 const clientStatuses: ClientStatus[] = ['Ativo', 'Atrasado', 'Suspenso'];
 const ticketStatuses: TicketStatus[] = ['Agendado', 'Em atendimento', 'Aguardando peça', 'Concluído', 'Cancelado'];
-
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const dateInputValue = (date: Date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -392,8 +391,9 @@ function App() {
     });
 
     const result = await api.saveClient(saved);
+    const canonical = normalizeClient({ ...saved, ...result.record });
     setClients(previous => {
-      const next = exists ? previous.map(item => (item.id === saved.id ? saved : item)) : [...previous, saved];
+      const next = exists ? previous.map(item => (item.id === canonical.id ? canonical : item)) : [...previous, canonical];
       return next.sort((a, b) => a.name.localeCompare(b.name));
     });
     setAudit(previous => sortAudit([result.audit, ...previous]));
@@ -872,7 +872,7 @@ function Clients({ clients, onSave, onDelete }: { clients: Client[]; onSave: (cl
   );
 }
 
-function ClientModal({ client, onClose, onSave }: { client: Client | null; onClose: () => void; onSave: (client: Client) => Promise<void> }) {
+export function ClientModal({ client, onClose, onSave }: { client: Client | null; onClose: () => void; onSave: (client: Client) => Promise<void> }) {
   const now = new Date().toISOString();
   const [form, setForm] = useState<Client>(
     client ?? {
@@ -895,6 +895,7 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
   const [deviceForm, setDeviceForm] = useState<Device>({ name: '', type: 'Notebook', brand: '', model: '' });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const savingRef = useRef(false);
   const limit = plans[form.plan].devices;
 
   function update<K extends keyof Client>(field: K, value: Client[K]) {
@@ -909,6 +910,8 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaveError('');
     setSaving(true);
     try {
@@ -919,8 +922,11 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
         devices: form.equipment.length,
       });
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Não foi possível salvar o cliente.');
+      setSaveError(error instanceof api.ApiError && error.status < 500
+        ? error.message
+        : 'Não foi possível salvar o cliente. Verifique os dados e tente novamente.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -1041,7 +1047,7 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
         </label>
 
         {saveError && (
-          <div className="form-error full-field">
+          <div className="form-error full-field" role="alert">
             <AlertCircle size={16} />
             {saveError}
           </div>
@@ -1392,7 +1398,7 @@ function Agenda({ tickets, clients, onEdit }: { tickets: Ticket[]; clients: Clie
   );
 }
 
-function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessionExpired: () => void }) {
+export function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessionExpired: () => void }) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<api.ChatMessage[]>([
     { role: 'assistant', content: 'Oi! Posso ajudar com clientes, atendimentos, agenda e financeiro. O que você gostaria de saber?' },
@@ -1400,7 +1406,11 @@ function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessi
   const [draft, setDraft] = useState('');
   const [whatsAppClientId, setWhatsAppClientId] = useState('');
   const [loading, setLoading] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState('');
+  const [pendingRequest, setPendingRequest] = useState<{ message: string; history: api.ChatMessage[] } | null>(null);
+  const sendingRef = useRef(false);
+  const requestControllerRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const lastMessage = messages[messages.length - 1];
   const latestReply = lastMessage?.role === 'assistant' && messages.length > 1 ? lastMessage.content : '';
@@ -1410,24 +1420,53 @@ function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessi
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, loading, isOpen]);
 
+  useEffect(() => {
+    if (!loading) return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(current => current + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [loading]);
+
+  async function requestReply(request: { message: string; history: api.ChatMessage[] }) {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
+    setError('');
+    setElapsedSeconds(0);
+    setLoading(true);
+    try {
+      const result = await api.chatWithAssistant(request.message, request.history, controller.signal);
+      setMessages(previous => [...previous, { role: 'assistant', content: result.reply }]);
+      setPendingRequest(null);
+      setDraft('');
+    } catch (requestError) {
+      if (requestError instanceof api.ApiError && requestError.status === 401) onSessionExpired();
+      setError(typeof requestError === 'object' && requestError !== null && 'name' in requestError && requestError.name === 'AbortError'
+        ? 'Resposta cancelada. Sua pergunta foi mantida; tente novamente.'
+        : requestError instanceof Error
+          ? requestError.message
+          : 'Não foi possível obter uma resposta. Tente novamente.');
+    } finally {
+      requestControllerRef.current = null;
+      sendingRef.current = false;
+      setLoading(false);
+    }
+  }
+
   async function sendMessage(event: FormEvent) {
     event.preventDefault();
     const message = draft.trim();
-    if (!message || loading) return;
-    setError('');
-    setDraft('');
-    const history = messages.slice(1).slice(-8);
+    if (!message || sendingRef.current) return;
+    const request = { message, history: messages.slice(1).slice(-8) };
+    setPendingRequest(request);
     setMessages(previous => [...previous, { role: 'user', content: message }]);
-    setLoading(true);
-    try {
-      const result = await api.chatWithAssistant(message, history);
-      setMessages(previous => [...previous, { role: 'assistant', content: result.reply }]);
-    } catch (requestError) {
-      if (requestError instanceof api.ApiError && requestError.status === 401) onSessionExpired();
-      setError(requestError instanceof Error ? requestError.message : 'Não foi possível obter uma resposta.');
-    } finally {
-      setLoading(false);
-    }
+    await requestReply(request);
+  }
+
+  function retryMessage() {
+    if (pendingRequest) void requestReply(pendingRequest);
   }
 
   function openWhatsApp() {
@@ -1461,10 +1500,20 @@ function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessi
                 <p>{item.content}</p>
               </div>
             ))}
-            {loading && <div className="ai-chat-typing"><Bot size={15} /> Pensando...</div>}
+            {loading && (
+              <div className="ai-chat-typing" role="status">
+                <Bot size={15} /> Pensando... {elapsedSeconds} s
+              </div>
+            )}
             <div ref={messagesEndRef} />
           </div>
-          {error && <div className="ai-chat-error"><AlertCircle size={15} /> {error}</div>}
+          {error && (
+            <div className="ai-chat-error" role="alert">
+              <AlertCircle size={15} />
+              <span>{error}</span>
+              {pendingRequest && <button type="button" className="secondary compact" onClick={retryMessage}>Tentar novamente</button>}
+            </div>
+          )}
           {latestReply && (
             <div className="ai-whatsapp-action">
               <label>
@@ -1494,10 +1543,17 @@ function AIAssistant({ clients, onSessionExpired }: { clients: Client[]; onSessi
               placeholder="Escreva sua pergunta..."
               aria-label="Escreva sua pergunta"
               rows={2}
+              disabled={loading}
             />
-            <button type="submit" className="primary" aria-label="Enviar mensagem" disabled={loading || !draft.trim()}>
-              <Send size={17} />
-            </button>
+            {loading ? (
+              <button type="button" className="secondary compact" onClick={() => requestControllerRef.current?.abort()}>
+                Cancelar
+              </button>
+            ) : (
+              <button type="submit" className="primary" aria-label="Enviar mensagem" disabled={!draft.trim()}>
+                <Send size={17} />
+              </button>
+            )}
           </form>
           <small className="ai-manual-note">Resumos da conta são enviados à NVIDIA para gerar respostas. Não inclua senhas ou dados sensíveis. WhatsApp só envia após sua confirmação.</small>
         </section>

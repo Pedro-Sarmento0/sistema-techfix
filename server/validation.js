@@ -34,7 +34,7 @@ export const clientSchema = z.object({
     type: z.enum(['Notebook', 'Desktop']),
     brand: z.string().max(80).optional(),
     model: z.string().max(120).optional(),
-  })).max(3).optional(),
+  })).max(3).default([]),
 });
 
 export const ticketSchema = z.object({
