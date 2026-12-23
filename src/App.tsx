@@ -894,6 +894,7 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
   );
   const [deviceForm, setDeviceForm] = useState<Device>({ name: '', type: 'Notebook', brand: '', model: '' });
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const limit = plans[form.plan].devices;
 
   function update<K extends keyof Client>(field: K, value: Client[K]) {
@@ -908,13 +909,20 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    setSaveError('');
     setSaving(true);
-    await onSave({
-      ...form,
-      name: form.name.trim(),
-      email: form.email.trim(),
-      devices: form.equipment.length,
-    });
+    try {
+      await onSave({
+        ...form,
+        name: form.name.trim(),
+        email: form.email.trim(),
+        devices: form.equipment.length,
+      });
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Não foi possível salvar o cliente.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -1031,6 +1039,13 @@ function ClientModal({ client, onClose, onSave }: { client: Client | null; onClo
           Observações
           <textarea value={form.notes} onChange={event => update('notes', event.target.value)} placeholder="Preferências, histórico rápido ou instruções internas" />
         </label>
+
+        {saveError && (
+          <div className="form-error full-field">
+            <AlertCircle size={16} />
+            {saveError}
+          </div>
+        )}
 
         <div className="modal-actions">
           <button type="button" className="secondary" onClick={onClose}>
@@ -1171,6 +1186,7 @@ function TicketModal({ ticket, clients, onClose, onSave }: { ticket: Ticket | nu
     },
   );
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const selectedClient = clients.find(client => client.id === form.clientId);
   const currentDevices = selectedClient?.equipment ?? [];
   const hasUnknownDevice = form.device && !currentDevices.some(device => device.name === form.device);
@@ -1182,13 +1198,20 @@ function TicketModal({ ticket, clients, onClose, onSave }: { ticket: Ticket | nu
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!clients.length) return;
+    setSaveError('');
     setSaving(true);
-    await onSave({
-      ...form,
-      client: selectedClient?.name || form.client,
-      issue: form.issue.trim(),
-      device: form.device.trim(),
-    });
+    try {
+      await onSave({
+        ...form,
+        client: selectedClient?.name || form.client,
+        issue: form.issue.trim(),
+        device: form.device.trim(),
+      });
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Não foi possível salvar o chamado.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -1273,6 +1296,13 @@ function TicketModal({ ticket, clients, onClose, onSave }: { ticket: Ticket | nu
           </div>
         ) : (
           <Empty icon={Users} text="Cadastre um cliente antes de abrir um atendimento." />
+        )}
+
+        {saveError && (
+          <div className="form-error full-field">
+            <AlertCircle size={16} />
+            {saveError}
+          </div>
         )}
 
         <div className="modal-actions">

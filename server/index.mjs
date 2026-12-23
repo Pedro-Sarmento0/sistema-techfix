@@ -987,6 +987,12 @@ app.post('/api/clients/reset-monthly', requireAuth, requireCsrf, async (req, res
   res.json({ updated, message: `${updated} cliente(s) tiveram seus planos resetados para Ativo.` });
 });
 
+app.use((error, req, res, next) => {
+  console.error('[API] Erro não tratado:', error);
+  if (res.headersSent) return next(error);
+  return fail(res, 500, 'Não foi possível concluir a operação. Tente novamente.');
+});
+
 if (isProduction) {
   app.use(express.static(path.join(root, 'dist'), { index: 'index.html' }));
   app.use((req, res, next) => {
